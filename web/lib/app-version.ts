@@ -6,9 +6,18 @@ export type ReleaseNote = {
 };
 
 export const RELEASE_NOTES_FORCE_OPEN_KEY = "inventory_release_notes_force_open_version";
-export const APP_VERSION = "v2.1.3";
+export const APP_VERSION = "v2.1.4";
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  {
+    version: "v2.1.4",
+    date: "2026-12-04",
+    summary: "공동 작업 중 재고 조회와 저장 결과 안내를 개선했습니다.",
+    items: [
+      "다른 화면에서 돌아올 때 재고를 갱신하고 바구니의 작업 내용은 유지합니다.",
+      "늦은 조회 응답과 저장 성공 여부를 확인할 수 없는 응답을 구분해 처리합니다.",
+    ],
+  },
   {
     version: "v2.1.3",
     date: "2026-12-04",

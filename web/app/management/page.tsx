@@ -741,9 +741,15 @@ export default function ManagementPage() {
     }
   }
 
+  const inventoryRequest = useRef(0);
+  const lastInventoryRequestAt = useRef(0);
+  const [inventoryLoadError, setInventoryLoadError] = useState(false);
+
   async function loadData() {
+    const request = ++inventoryRequest.current;
+    lastInventoryRequestAt.current = Date.now();
     setLoading(true);
-    setError(null);
+    setInventoryLoadError(false);
 
     try {
       const txHeaders = session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : undefined;
@@ -760,8 +766,9 @@ export default function ManagementPage() {
       const categoriesJson = (await categoriesRes.json()) as { data?: PartCategory[]; error?: string };
       const locationsJson = (await locationsRes.json()) as { data?: PartLocation[]; error?: string };
 
+      if (request !== inventoryRequest.current) return;
       if (!partsRes.ok || !summaryRes.ok || !categoriesRes.ok || !locationsRes.ok) {
-        setError(partsJson.error || summaryJson.error || categoriesJson.error || locationsJson.error || "데이터를 불러오지 못했습니다. 새로고침해 주세요.");
+        setInventoryLoadError(true);
       } else {
         setParts(partsJson.data || []);
         setHistoryRevision((value) => value + 1);
@@ -769,11 +776,11 @@ export default function ManagementPage() {
         setCategories(categoriesJson.data || []);
         setLocations(locationsJson.data || []);
       }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load data");
+    } catch {
+      if (request === inventoryRequest.current) setInventoryLoadError(true);
+    } finally {
+      if (request === inventoryRequest.current) setLoading(false);
     }
-
-    setLoading(false);
   }
 
   async function createCategory(name: string) {
@@ -1028,7 +1035,19 @@ export default function ManagementPage() {
   }
 
   useEffect(() => {
+    if (!session?.access_token) return;
     void loadData();
+    function refreshOnReturn() {
+      if (document.visibilityState === "visible" && !basketSubmittingRef.current &&
+          Date.now() - lastInventoryRequestAt.current >= 30_000) {
+        void loadData();
+      }
+    }
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      inventoryRequest.current += 1;
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
   }, [session?.access_token]);
 
   useEffect(() => {
@@ -1656,6 +1675,7 @@ export default function ManagementPage() {
   }
 
   async function saveStockTransaction(payload: StockSubmitPayload): Promise<StockSubmitResponse> {
+    const uncertain = "저장 여부를 확인할 수 없습니다. 다시 처리하기 전에 입고/사용 이력과 재고를 확인해 주세요.";
     try {
       const res = await fetch("/api/stock", {
         method: "POST",
@@ -1678,14 +1698,15 @@ export default function ManagementPage() {
       if (!res.ok) {
         return {
           ok: false,
-          error: formatStockSubmitError(json.error, payload.part, payload.isBGrade, payload.qty),
+          error: res.status >= 500 ? uncertain : formatStockSubmitError(json.error, payload.part, payload.isBGrade, payload.qty),
         };
       }
+      if (json.ok !== true) return { ok: false, error: uncertain };
       return { ok: true, reclassifiedToBGrade: Boolean(json.reclassifiedToBGrade) };
     } catch {
       return {
         ok: false,
-        error: "저장 여부를 확인할 수 없습니다. 다시 처리하기 전에 입고/사용 이력과 재고를 확인해 주세요.",
+        error: uncertain,
       };
     }
   }
@@ -2590,6 +2611,9 @@ export default function ManagementPage() {
         </div>
       </section>
 
+      {inventoryLoadError ? (
+        <div className="panelNotice" role="alert">재고 정보를 갱신하지 못했습니다. 표시된 재고가 이전 값일 수 있습니다. 새로고침해 주세요.</div>
+      ) : null}
       {error ? (
         <section className="panel" style={{ marginBottom: 16, borderColor: "#e7b4b4" }}>
           <strong>Error:</strong> {error}
@@ -2899,7 +2923,7 @@ export default function ManagementPage() {
                 {!loading && search.trim().length === 0 && !hasActiveSearchAssistSelection ? (
                   <div className="panelNotice">검색어를 입력하거나 구분/위치를 선택하면 결과가 표시됩니다.</div>
                 ) : null}
-                {!loading && (search.trim().length > 0 || hasActiveSearchAssistSelection) && filteredParts.length === 0 ? (
+                {!loading && !inventoryLoadError && (search.trim().length > 0 || hasActiveSearchAssistSelection) && filteredParts.length === 0 ? (
                   <div className="panelNotice">검색 결과가 없습니다.</div>
                 ) : null}
               </div>
@@ -2971,7 +2995,7 @@ export default function ManagementPage() {
                 {!loading && search.trim().length === 0 && !hasActiveSearchAssistSelection ? (
                   <div className="panelNotice">검색어를 입력하거나 구분/위치를 선택하면 결과가 표시됩니다.</div>
                 ) : null}
-                {!loading && (search.trim().length > 0 || hasActiveSearchAssistSelection) && filteredParts.length === 0 ? (
+                {!loading && !inventoryLoadError && (search.trim().length > 0 || hasActiveSearchAssistSelection) && filteredParts.length === 0 ? (
                   <div className="panelNotice">검색 결과가 없습니다.</div>
                 ) : null}
               </div>
@@ -3033,7 +3057,9 @@ export default function ManagementPage() {
             {txBasketItems.length > 0 ? (
               <>
                 <div className="txBasketList">
-                  {txBasketItems.map((item) => (
+                  {txBasketItems.map((item) => {
+                    const currentPart = parts.find((part) => part.id === item.part.id);
+                    return (
                     <div key={item.id} className="txBasketItem">
                       <div className="txBasketItemHead">
                         <div>
@@ -3046,7 +3072,7 @@ export default function ManagementPage() {
                         </div>
                       </div>
                       <div className="meta">
-                        현재 재고 {item.part.current_stock} / 일반 {item.part.normal_stock ?? item.part.current_stock ?? 0} / B급 {item.part.b_grade_stock ?? 0} / 위치 {item.part.position || "-"}
+                        {currentPart ? `현재 재고 ${currentPart.current_stock} / 정상품 ${currentPart.normal_stock ?? currentPart.current_stock} / B급 ${currentPart.b_grade_stock ?? 0} / 위치 ${currentPart.position || "-"}` : "현재 재고를 확인할 수 없습니다."}
                       </div>
                       <div className="segmentedToggle">
                         <button
@@ -3102,7 +3128,8 @@ export default function ManagementPage() {
                         disabled={txBasketSubmitting}
                       />
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <div className="actions txSaveActions">
                   <button className="btn txSaveButton" type="button" onClick={openTxBasketConfirm} disabled={txBasketSubmitting || txBasketHasInvalidQty}>
@@ -3125,7 +3152,7 @@ export default function ManagementPage() {
             <div className="adminHeaderRow" style={{ marginBottom: 12 }}>
               <div>
                 <h2 style={{ margin: 0 }}>입고/사용 이력</h2>
-                <div className="meta">100건씩 최신순으로 조회하며 다음 페이지로 과거 기록을 볼 수 있습니다.</div>
+                <div className="meta">작업일자 최신순 · 페이지당 100건</div>
               </div>
               <button className="btn secondary small" type="button" onClick={() => setTxHistoryModalOpen(false)}>
                 닫기
