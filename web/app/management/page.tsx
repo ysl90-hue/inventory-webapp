@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import type { Session } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import { VersionHistory } from "@/components/version-history";
+import { AppDialog } from "@/components/app-dialog";
 import { APP_VERSION, RELEASE_NOTES_FORCE_OPEN_KEY } from "@/lib/app-version";
 import { canUseCurrentSession, clearCurrentSessionMarker, getShouldKeepLogin } from "@/lib/auth-session";
 import { normalizeCategory, normalizeUnit, UNIT_OPTIONS } from "@/lib/inventory";
@@ -175,7 +176,7 @@ const HELP_SECTIONS = [
       "최근 이력에서는 입고/사용 내역의 구분, 품목번호, 품명, 메모, 날짜, 사용자명을 확인할 수 있습니다.",
       "재고관리 화면에서는 재고 수량을 눌러 선택 품목 최근 이력을 따로 볼 수 있습니다.",
       "최근 이력 수정에서는 수량, 메모, B급 여부뿐 아니라 날짜도 변경할 수 있습니다.",
-      "수정은 로그인한 사용자도 가능하지만, 삭제는 관리자만 가능합니다.",
+      "이력 수정과 삭제는 관리자만 가능합니다.",
       "보정 이력(ADJUST)은 수정하거나 삭제할 수 없습니다.",
     ],
   },
@@ -2602,7 +2603,7 @@ export default function ManagementPage() {
       ) : null}
 
       {helpOpen ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="프로그램 도움말">
+        <AppDialog label="프로그램 도움말">
           <div className="scannerModal helpModal">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <h2 style={{ margin: 0 }}>프로그램 도움말</h2>
@@ -2626,7 +2627,7 @@ export default function ManagementPage() {
               ))}
             </div>
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {activeTab === "inventory" ? (
@@ -3119,7 +3120,7 @@ export default function ManagementPage() {
       ) : null}
 
       {txHistoryModalOpen ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="입고/사용 이력">
+        <AppDialog label="입고/사용 이력">
           <div className="scannerModal stockModal txHistoryDialog">
             <div className="adminHeaderRow" style={{ marginBottom: 12 }}>
               <div>
@@ -3130,6 +3131,7 @@ export default function ManagementPage() {
                 닫기
               </button>
             </div>
+            {error ? <div className="panelNotice" role="alert">{error}</div> : null}
             <section className="panel">
             <div className="adminHeaderRow">
               <h2 style={{ margin: 0 }}>입고/사용 이력</h2>
@@ -3282,7 +3284,7 @@ export default function ManagementPage() {
                         <div>{tx.actor_name || "-"} / {tx.is_b_grade ? "B급" : "정상품"}</div>
                       </div>
                     </div>
-                    {tx.tx_type !== "ADJUST" ? (
+                    {isAdmin && tx.tx_type !== "ADJUST" ? (
                       <div className="actions" style={{ marginTop: 10 }}>
                         <button className="btn secondary small" type="button" onClick={() => startEditTransaction(tx)}>
                           수정
@@ -3332,7 +3334,7 @@ export default function ManagementPage() {
                         <td>
                           {tx.tx_type === "ADJUST" ? (
                             <span className="meta">수정내역</span>
-                          ) : (
+                          ) : isAdmin ? (
                             <div className="actions">
                               <button className="btn secondary small" type="button" onClick={() => startEditTransaction(tx)}>
                                 수정
@@ -3343,7 +3345,7 @@ export default function ManagementPage() {
                                 </button>
                               ) : null}
                             </div>
-                          )}
+                          ) : null}
                         </td>
                       </tr>
                     ))}
@@ -3379,11 +3381,11 @@ export default function ManagementPage() {
             </div>
           </section>
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {partHistoryModalOpen && partHistoryPart ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="선택 품목 최근 이력">
+        <AppDialog label="선택 품목 최근 이력">
           <div className="scannerModal stockModal partHistoryModal">
             <div className="adminHeaderRow" style={{ marginBottom: 12 }}>
               <div>
@@ -3424,11 +3426,11 @@ export default function ManagementPage() {
               </div>
             )}
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {stockModalOpen ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="입고 등록 품목 전체 보기">
+        <AppDialog label="입고 등록 품목 전체 보기">
           <div className="scannerModal stockModal">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <h2 style={{ margin: 0 }}>입고 등록된 전체 품목</h2>
@@ -3612,11 +3614,11 @@ export default function ManagementPage() {
               </div>
             )}
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {lowStockModalOpen ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="부족 재고 품목 보기">
+        <AppDialog label="부족 재고 품목 보기">
           <div className="scannerModal stockModal">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <div>
@@ -3718,11 +3720,11 @@ export default function ManagementPage() {
               </div>
             )}
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {labelPrintParts.length > 0 ? (
-        <div className="scannerOverlay labelPrintOverlay" role="dialog" aria-modal="true" aria-label="A4 라벨 인쇄">
+        <AppDialog label="A4 라벨 인쇄" className="labelPrintOverlay">
           <div className="scannerModal labelPrintModal">
             <div className="adminHeaderRow" style={{ marginBottom: 12 }}>
               <div>
@@ -3756,7 +3758,7 @@ export default function ManagementPage() {
               </div>
             </div>
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {activeTab === "admin" ? (
@@ -4122,7 +4124,7 @@ export default function ManagementPage() {
       ) : null}
 
       {categoryModalOpen ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="구분 관리">
+        <AppDialog label="구분 관리">
           <div className="scannerModal manageModal">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <h2 style={{ margin: 0 }}>구분 관리</h2>
@@ -4130,6 +4132,7 @@ export default function ManagementPage() {
                 닫기
               </button>
             </div>
+            {error ? <div className="panelNotice" role="alert">{error}</div> : null}
             <form onSubmit={submitCategory}>
               <div className="formRow">
                 <label className="label">{categoryForm.id ? "구분 수정" : "새 구분 추가"}</label>
@@ -4184,11 +4187,11 @@ export default function ManagementPage() {
               {categories.length === 0 ? <div className="panelNotice">등록된 구분이 없습니다.</div> : null}
             </div>
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {locationModalOpen ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="위치 관리">
+        <AppDialog label="위치 관리">
           <div className="scannerModal manageModal">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <h2 style={{ margin: 0 }}>위치 관리</h2>
@@ -4196,6 +4199,7 @@ export default function ManagementPage() {
                 닫기
               </button>
             </div>
+            {error ? <div className="panelNotice" role="alert">{error}</div> : null}
             <form onSubmit={submitLocation}>
               <div className="formRow">
                 <label className="label">{locationForm.id ? "위치 수정" : "새 위치 코드 추가"}</label>
@@ -4276,11 +4280,11 @@ export default function ManagementPage() {
               {locations.length === 0 ? <div className="panelNotice">등록된 위치가 없습니다.</div> : null}
             </div>
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {txBasketWorkTypeConfirm ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="작업 유형 변경 확인">
+        <AppDialog label="작업 유형 변경 확인">
           <div className="scannerModal">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <h2 style={{ margin: 0 }}>작업 유형 변경</h2>
@@ -4303,11 +4307,11 @@ export default function ManagementPage() {
               </button>
             </div>
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {txBasketConfirmOpen ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="작업 바구니 저장 확인">
+        <AppDialog label="작업 바구니 저장 확인">
           <div className="scannerModal stockModal">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <div>
@@ -4356,11 +4360,11 @@ export default function ManagementPage() {
               </button>
             </div>
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {txBasketResult ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="작업 바구니 처리 결과">
+        <AppDialog label="작업 바구니 처리 결과">
           <div className="scannerModal stockModal">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <div>
@@ -4394,11 +4398,11 @@ export default function ManagementPage() {
               </div>
             ) : null}
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {txActionConfirm ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="최근 이력 작업 확인">
+        <AppDialog label="최근 이력 작업 확인">
           <div className="scannerModal">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <h2 style={{ margin: 0 }}>{txActionConfirm.kind === "edit" ? "최근 이력 수정 확인" : "최근 이력 삭제 확인"}</h2>
@@ -4467,11 +4471,11 @@ export default function ManagementPage() {
               </>
             )}
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {txActionResult ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="최근 이력 작업 완료">
+        <AppDialog label="최근 이력 작업 완료">
           <div className="scannerModal">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <h2 style={{ margin: 0 }}>{txActionResult.title}</h2>
@@ -4488,11 +4492,11 @@ export default function ManagementPage() {
               </button>
             </div>
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {txEditForm ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="최근 이력 수정">
+        <AppDialog label="최근 이력 수정">
           <div className="scannerModal">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <h2 style={{ margin: 0 }}>최근 이력 수정</h2>
@@ -4500,6 +4504,7 @@ export default function ManagementPage() {
                 닫기
               </button>
             </div>
+            {error ? <div className="panelNotice" role="alert">{error}</div> : null}
             <form onSubmit={submitTransactionEdit}>
               <div className="formRow">
                 <label className="label">품목</label>
@@ -4557,11 +4562,11 @@ export default function ManagementPage() {
               </div>
             </form>
           </div>
-        </div>
+        </AppDialog>
       ) : null}
 
       {scannerOpen ? (
-        <div className="scannerOverlay" role="dialog" aria-modal="true" aria-label="바코드/QR 스캔">
+        <AppDialog label="바코드/QR 스캔">
           <div className="scannerModal">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <h2 style={{ margin: 0 }}>바코드/QR 스캔</h2>
@@ -4602,7 +4607,7 @@ export default function ManagementPage() {
               </div>
             ) : null}
           </div>
-        </div>
+        </AppDialog>
       ) : null}
     </main>
   );

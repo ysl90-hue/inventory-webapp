@@ -6,9 +6,18 @@ export type ReleaseNote = {
 };
 
 export const RELEASE_NOTES_FORCE_OPEN_KEY = "inventory_release_notes_force_open_version";
-export const APP_VERSION = "v2.1.2";
+export const APP_VERSION = "v2.1.3";
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  {
+    version: "v2.1.3",
+    date: "2026-12-04",
+    summary: "중첩 팝업의 표시 순서와 작업 복귀를 안정화했습니다.",
+    items: [
+      "부족 재고나 등록 품목에서 최근 이력을 열면 새 창이 앞에 표시되고, 닫으면 기존 목록으로 돌아갑니다.",
+      "이력 수정 확인과 라벨 인쇄를 포함한 팝업에 브라우저 공통 모달 동작을 적용했습니다.",
+    ],
+  },
   {
     version: "v2.1.2",
     date: "2026-12-04",

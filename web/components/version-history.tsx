@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
+import { AppDialog } from "./app-dialog";
 import { APP_VERSION, RELEASE_NOTES, RELEASE_NOTES_FORCE_OPEN_KEY } from "@/lib/app-version";
 
 type VersionHistoryProps = {
@@ -48,19 +48,6 @@ export function VersionHistory({
     setOpen(true);
   }, [autoOpenOnMount, mounted]);
 
-  useEffect(() => {
-    if (!open) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        closeModal();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open]);
-
   function dismissForToday() {
     try {
       window.localStorage.setItem(RELEASE_NOTES_DISMISS_KEY, getTodayKey());
@@ -91,19 +78,8 @@ export function VersionHistory({
         ) : null}
       </div>
 
-      {mounted && open
-        ? createPortal(
-            <div
-              className="scannerOverlay releaseOverlay"
-              role="dialog"
-              aria-modal="true"
-              aria-label="업데이트 내역"
-              onMouseDown={(event) => {
-                if (event.target === event.currentTarget) {
-                  closeModal();
-                }
-              }}
-            >
+      {mounted && open ? (
+            <AppDialog className="releaseOverlay" label="업데이트 내역" onDismiss={closeModal}>
               <div className="scannerModal releaseModal">
                 <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
                   <div>
@@ -144,10 +120,8 @@ export function VersionHistory({
                   ))}
                 </div>
               </div>
-            </div>,
-            document.body,
-          )
-        : null}
+            </AppDialog>
+      ) : null}
     </>
   );
 }

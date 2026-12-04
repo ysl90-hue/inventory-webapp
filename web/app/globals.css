@@ -1329,6 +1329,13 @@ th {
 
 .scannerOverlay {
   position: fixed;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  color: inherit;
   inset: 0;
   background: rgba(17, 24, 39, 0.45);
   display: grid;
@@ -1336,7 +1343,14 @@ th {
   padding: 16px;
   overflow: auto;
   overscroll-behavior: contain;
-  z-index: 1000;
+}
+
+.scannerOverlay:not([open]) {
+  display: none;
+}
+
+.scannerOverlay::backdrop {
+  background: transparent;
 }
 
 .scannerModal {
@@ -1415,8 +1429,8 @@ th {
 }
 
 /* Any app dialog locks the page while its own content remains scrollable. */
-html:has(.scannerOverlay),
-body:has(.scannerOverlay) {
+html:has(.scannerOverlay[open]),
+body:has(.scannerOverlay[open]) {
   overflow: hidden;
   overscroll-behavior: none;
 }
@@ -2019,6 +2033,24 @@ body:has(.scannerOverlay) {
 }
 
 @media print {
+  html:has(.labelPrintOverlay[open]),
+  body:has(.labelPrintOverlay[open]) {
+    overflow: visible;
+  }
+
+  .labelPrintOverlay[open],
+  .labelPrintOverlay .labelPrintModal {
+    position: static;
+    display: block;
+    height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .labelPrintOverlay .labelPrintArea {
+    position: static;
+  }
+
   body * {
     visibility: hidden !important;
   }
