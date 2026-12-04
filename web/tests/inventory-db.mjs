@@ -26,7 +26,7 @@ const role = (id) => `set role authenticated; set "request.jwt.claim.sub" = '${i
 const tx = (type, qty, grade = false) =>
   `select current_stock from public.apply_stock_transaction_by_part('${part}', '${type}', ${qty}, null, null, ${grade});`;
 const reset = (stock) => query(`
-  truncate public.stock_transactions, public.parts;
+  truncate public.stock_transactions, public.parts cascade;
   insert into public.parts(id,item_number,designation,current_stock)
   values ('${part}','FIXTURE','Fixture part',${stock});`);
 const snapshot = () => query(`select json_build_object(
@@ -219,6 +219,27 @@ try {
   assert.deepEqual(await snapshot(), { total: 7, entries: 3, b: 2, actors: 1 });
   assert.equal(await query(`select count(*) from stock_correction_log where request_id='${id(29)}';`), "0");
   console.log("Admin correction: role, concurrency, audit, duplicate edit/delete, grade guard, linked history and rollback verified");
+  await query("drop trigger fixture_reject_delete on stock_transactions;");
+  await script("stock_recovery_v4.sql");
+  const correctionResult = `select public.stock_correction_result('${id(24)}');`;
+  assert.deepEqual(JSON.parse(await query(`${role(admin)} ${correctionResult}`)), { ok: true });
+  await assert.rejects(query(`${role(user)} ${correctionResult}`), /Admin required/);
+  await assert.rejects(query(`set role anon; ${correctionResult}`), /permission denied/);
+  assert.equal(await query(`${role(admin)} select public.stock_correction_result('${id(29)}');`), "");
+  await reset(5);
+  const classify = `${role(user)} ${save(30,"OUT",2,false,true)}`;
+  const [one, two] = await Promise.all([query(classify), query(classify)]);
+  assert.equal(one, two);
+  assert.equal(await query(`select string_agg(direction,',' order by direction)
+    from stock_reclassification_entries where request_id='${id(30)}';`), "IN,OUT");
+  assert.deepEqual(await snapshot(), { total: 5, entries: 2, b: 2, actors: 1 });
+  await query(`${role(user)} ${save(31,"IN",1,true)}`);
+  assert.equal(await query("select count(*) from stock_reclassification_entries;"), "2");
+  await query("create trigger fixture_reject_b before insert on stock_transactions for each row execute function fixture_reject_b();");
+  await assert.rejects(query(`${role(user)} ${save(32,"OUT",1,false,true)}`), /B grade ledger failure/);
+  assert.equal(await query(`select count(*) from stock_reclassification_entries where request_id='${id(32)}';`), "0");
+  assert.deepEqual(await snapshot(), { total: 6, entries: 3, b: 3, actors: 1 });
+  console.log("Recovery result permissions and exact reclassification pair verified");
 } finally {
   if (started) await pg("pg_ctl", ["-D", data, "-m", "immediate", "-w", "stop"]);
   await rm(root, { recursive: true, force: true });

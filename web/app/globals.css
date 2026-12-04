@@ -2013,6 +2013,89 @@ body:has(.scannerOverlay[open]) {
 }
 
 @media screen {
+  .historyWorkspace {
+    display: grid;
+    gap: 12px;
+  }
+
+  .historyListStatus {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .historyMetrics {
+    margin: 0;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+  }
+
+  .historyMetrics .quickStatCard {
+    background: transparent;
+    box-shadow: none;
+    border: 0;
+    padding: 4px 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .historySearch {
+    grid-template-columns: minmax(0, 1fr) auto;
+    margin: 0;
+  }
+
+  .historySearch .input {
+    height: 44px;
+  }
+
+  .adminSidePanel .adminBlock {
+    border-width: 0 0 1px;
+    border-radius: 0;
+    padding: 0 0 14px;
+    box-shadow: none;
+    background: transparent;
+  }
+
+  .correctionRecovery {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    overflow-wrap: anywhere;
+  }
+
+  .correctionRecovery .actions {
+    flex-wrap: wrap;
+  }
+
+  .correctionEditor form {
+    display: grid;
+    gap: 8px;
+  }
+
+  .labelPrintModal > .adminHeaderRow {
+    flex-wrap: wrap;
+  }
+
+  @media (max-width: 768px) {
+    .historyMetrics {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .historyWorkspace .filterChips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .historyWorkspace .filterChips .btn {
+      width: auto;
+      min-height: 44px;
+    }
+  }
+
   .workspaceHeader {
     display: grid;
     grid-template-columns: auto 1fr auto;

@@ -6,6 +6,26 @@ export const runtime = "nodejs";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const error = (message: string, status: number) => NextResponse.json({ error: message }, { status });
 
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const me = await requireAdmin(req);
+    const { id } = await params;
+    if (!uuid.test(id)) return error("잘못된 정정 요청입니다.", 400);
+    const res = await supabaseRestAsUser("/rpc/stock_correction_result", me.token, {
+      method: "POST", body: JSON.stringify({ p_request_id: id }),
+    });
+    if (!res.ok) return error("정정 상태를 확인할 수 없습니다.", 503);
+    return NextResponse.json({ result: JSON.parse(await res.text()) }, {
+      headers: { "Cache-Control": "no-store" },
+    });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "";
+    if (message.includes("Unauthorized")) return error("다시 로그인해 주세요.", 401);
+    if (message.includes("Forbidden")) return error("관리자만 이력을 정정할 수 있습니다.", 403);
+    return error("정정 상태를 확인할 수 없습니다.", 503);
+  }
+}
+
 async function correct(req: Request, id: string, remove: boolean) {
   try {
     const me = await requireAdmin(req);

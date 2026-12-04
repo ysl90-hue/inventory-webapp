@@ -41,6 +41,7 @@ try {
   }));
   let stockPosts = 0;
   const stockPayloads = [];
+  const corrections = [];
   let viewerRole = "admin";
   let inventoryReads = 0;
   let staleNextRead = false;
@@ -57,6 +58,19 @@ try {
     if (msg.method !== "Fetch.requestPaused") return;
     const { requestId, request } = msg.params;
     const target = new URL(request.url);
+    if (target.origin === url && target.pathname.startsWith("/api/transactions/")) {
+      const method = request.method;
+      const key = Object.entries(request.headers).find(([name]) => name.toLowerCase() === "idempotency-key")?.[1];
+      if (method !== "GET") corrections.push({ method, key, body: request.postData ?? null });
+      const ok = method === "GET" || corrections.filter((entry) => entry.method === method).length > 1;
+      const data = method === "GET" ? { result: { ok: true } } : ok ? { ok: true } : { error: "모의 응답 손실" };
+      await send("Fetch.fulfillRequest", {
+        requestId, responseCode: ok ? 200 : 503,
+        responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+        body: Buffer.from(JSON.stringify(data)).toString("base64"),
+      });
+      return;
+    }
     if (target.origin === url && target.pathname === "/api/stock" && request.method === "POST") {
       stockPosts += 1;
       stockPayloads.push(JSON.parse(request.postData));
@@ -99,7 +113,7 @@ try {
           parts: parts[0], created_at: "2026-12-04T00:00:00Z", memo: "테스트 메모".repeat(30) }],
         total: 101, recentDates: { lastIn: "2026-12-04T00:00:00Z" },
       },
-      "/api/app-version": { version: "v2.3.0" },
+      "/api/app-version": { version: "v2.3.1" },
       "/api/stock": { result: null },
     })[target.pathname] || { data: [] };
     await send("Fetch.fulfillRequest", {
@@ -179,6 +193,11 @@ try {
     await until(() => evaluate(`Boolean(${button})`));
     await evaluate(`${button}.click()`);
   }
+  async function capture(name) {
+    if (!process.env.INVENTORY_SCREENSHOT_PREFIX) return;
+    const screenshot = await send("Page.captureScreenshot", { format: "png" });
+    await writeFile(`${process.env.INVENTORY_SCREENSHOT_PREFIX}-${name}.png`, Buffer.from(screenshot.data, "base64"));
+  }
   await evaluate('document.querySelector(".registered").click()');
   const stock = dialog("입고 등록 품목 전체 보기");
   await evaluate(`${stock}.querySelector('input[type="checkbox"]').click()`);
@@ -191,10 +210,16 @@ try {
   assert.equal(await evaluate(`${stock}.querySelector('input[type="checkbox"]').checked`), true);
   await clickButton(stock, "닫기");
   console.log("Registered parts → label preview → close: selection retained");
+  await evaluate('document.querySelector(".registered").click()');
+  await clickButton(stock, "수정");
+  await until(() => evaluate('document.querySelector(".adminMainPanel")?.textContent.includes("수정 저장")'));
+  await capture("part-edit");
+  await clickButton("document", "재고관리");
 
   await evaluate('document.querySelector(".todayFlow").click()');
   const history = dialog("입고/사용 이력");
   await until(() => evaluate(`${history}?.textContent.includes("처리 수량") && ${history}.textContent.includes("1 / 2 페이지")`));
+  await capture("history");
   await clickButton(history, "다음 100건");
   await until(() => evaluate(`${history}.textContent.includes("2 / 2 페이지")`));
   await evaluate(`(() => {
@@ -223,6 +248,25 @@ try {
   await clickButton(edit, "취소");
   await clickButton(history, "닫기");
   console.log("History → edit → confirmation → cancel: edit restored");
+  await evaluate('document.querySelector(".todayFlow").click()');
+  await clickButton(history, "수정");
+  await clickButton(edit, "수정 저장");
+  await clickButton(confirm, "수정 진행");
+  await until(async () => corrections.length === 1);
+  await send("Page.reload");
+  await clickButton("document", "서버 결과 확인");
+  await clickButton(dialog("최근 이력 작업 완료"), "닫기");
+  assert.equal(corrections.length, 1);
+  await evaluate('document.querySelector(".todayFlow").click()');
+  await clickButton(history, "삭제");
+  await clickButton(confirm, "삭제 진행");
+  await until(async () => corrections.length === 2);
+  await send("Page.reload");
+  await clickButton("document", "같은 정정 요청 다시 보내기");
+  await clickButton(dialog("최근 이력 작업 완료"), "닫기");
+  assert.deepEqual(corrections[1], corrections[2]);
+  assert.ok(corrections[2].key);
+  console.log("Correction survives reload: PATCH result lookup and exact DELETE replay");
   await clickButton("document", "TEST 36");
   await clickButton("document", "입고");
   await clickButton("document", "선택");

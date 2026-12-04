@@ -90,3 +90,31 @@ ledger tables. Keep the correction audit table and stock request table in
 the backup and preserve both through rollback. Verify the new app against
 staging before resuming writes. A missing RPC is a stop condition.
 
+### v2.3.1 staging and cutover
+
+Apply `supabase/stock_recovery_v4.sql` after `stock_corrections_v3.sql`.
+Verify `stock_correction_result`, the public stock RPC, and the revoked legacy
+and internal RPC grants before allowing writes. Back up the pair-link, request,
+correction and inventory tables together. Preserve newly committed records if
+you pause or roll back the app. A missing or unauthorized result lookup does
+not prove that a correction failed. Leave its request pending.
+
+For full local integration, install and start a Docker-compatible runtime with
+approval, then install the Supabase CLI (on macOS with Homebrew,
+`brew install supabase/tap/supabase`). In a separate local test checkout, run
+`supabase init`, `supabase start`, and `supabase status`. Use the local API URL
+and local keys in a test-only Next.js environment. Before applying SQL, verify
+the connection is the loopback database of that stack and is backed by its
+disposable local volume. Apply `schema.sql`, `auth_roles.sql`,
+`stock_atomic_v2.sql`, `stock_corrections_v3.sql`, and `stock_recovery_v4.sql`
+in order. Create synthetic users through local Auth and assign the fixture
+administrator role only there. Never link the CLI to the production project
+or reuse its credentials or data in this run.
+
+Before opening production writes, reconcile legacy pending work, audit grade
+stocks, rehearse a restore, and run actual Auth/API/RPC tests in staging.
+Use a local fault proxy for pre-dispatch and post-commit response loss. On a
+test device, also exercise mobile quantity input, keyboard and rotation;
+scan a fixture QR/barcode; print one fixture label; and verify modal return,
+quantity and selection retention. Use Safari and Chrome where available.
+

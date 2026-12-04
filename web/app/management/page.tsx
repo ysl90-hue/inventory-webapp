@@ -65,6 +65,14 @@ type TxEditForm = {
   isBGrade: boolean;
 };
 
+type PendingCorrection = {
+  requestId: string;
+  entryId: string;
+  method: "PATCH" | "DELETE";
+  label: string;
+  body?: { txType: "IN" | "OUT"; qty: number; createdAt: string; memo: string | null; isBGrade: boolean };
+};
+
 type TxActionConfirm =
   | {
       kind: "edit";
@@ -2558,107 +2566,123 @@ export default function ManagementPage() {
     });
   }
 
-  const correctionKeys = useRef(new Map<string, string>());
   const correctionBusy = useRef(false);
-
-  function correctionKey(operation: string) {
-    const key = `${session?.user.id}:${operation}`;
-    const existing = correctionKeys.current.get(key);
-    if (existing) return existing;
-    const requestId = crypto.randomUUID();
-    correctionKeys.current.set(key, requestId);
-    return requestId;
+  const correctionStorageKey = isAdmin && session ? `inventory-correction:${session.user.id}` : null;
+  const [correctionRecoveryState, setCorrectionRecoveryState] = useState<{ owner: string | null; request: PendingCorrection | null }>({ owner: null, request: null });
+  const pendingCorrection = correctionRecoveryState.owner === correctionStorageKey ? correctionRecoveryState.request : null;
+  function setPendingCorrection(request: PendingCorrection | null) {
+    setCorrectionRecoveryState({ owner: correctionStorageKey, request });
   }
 
-  async function confirmTransactionEdit(form: TxEditForm) {
-    if (!session?.access_token || correctionBusy.current) return;
+  useEffect(() => {
+    function sync() {
+      try {
+        setPendingCorrection(correctionStorageKey ? JSON.parse(localStorage.getItem(correctionStorageKey) || "null") : null);
+      } catch {
+        setPendingCorrection(null);
+      }
+    }
+    sync();
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [correctionStorageKey]);
+
+  async function runCorrection(action: PendingCorrection | null, mode: "new" | "check" | "retry") {
+    if (!isAdmin || !session?.access_token || !correctionStorageKey || correctionBusy.current) return;
     correctionBusy.current = true;
-    setError(null);
     setSavingTxEdit(true);
     setTxActionConfirm(null);
-
+    setError(null);
     try {
-      const createdAt = form.txDate ? new Date(`${form.txDate}T00:00:00+09:00`) : null;
-      if (!createdAt || Number.isNaN(createdAt.getTime())) {
-        setError("수정할 날짜를 정확히 입력하세요.");
+      const saved = localStorage.getItem(correctionStorageKey);
+      const current = saved ? JSON.parse(saved) as PendingCorrection : null;
+      const operation = mode === "new" ? action : current;
+      if (!operation) return;
+      if (mode === "new" && current) {
+        setPendingCorrection(current);
+        setError("이전에 요청한 정정의 처리 결과를 먼저 확인해 주세요.");
         return;
       }
-      const res = await fetch(`/api/transactions/${form.id}`, {
-        method: "PATCH",
+      if (mode === "new") {
+        localStorage.setItem(correctionStorageKey, JSON.stringify(operation));
+        setPendingCorrection(operation);
+      }
+      const checking = mode === "check";
+      const response = await fetch(`/api/transactions/${checking ? operation.requestId : operation.entryId}`, {
+        method: checking ? "GET" : operation.method,
+        cache: "no-store",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${session.access_token}`,
-          "Idempotency-Key": correctionKey(JSON.stringify(form)),
+          "Idempotency-Key": operation.requestId,
         },
-        body: JSON.stringify({
-          txType: form.txType,
-          qty: Number(form.qty),
-          createdAt: createdAt.toISOString(),
-          memo: form.memo.trim() || null,
-          isBGrade: form.isBGrade,
-        }),
+        body: !checking && operation.body ? JSON.stringify(operation.body) : undefined,
       });
-      const json = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(json.error || "최근 이력 수정에 실패했습니다.");
+      const data = await response.json().catch(() => null);
+      if (response.ok && (checking ? data?.result?.ok === true : data?.ok === true)) {
+        if (localStorage.getItem(correctionStorageKey) === JSON.stringify(operation)) {
+          localStorage.removeItem(correctionStorageKey);
+          setPendingCorrection(null);
+        }
+        setTxEditForm(null);
+        await loadData();
+        setTxActionResult({ title: "이력 정정 완료", message: "서버에서 정정 완료를 확인했습니다." });
         return;
       }
-      correctionKeys.current.delete(`${session.user.id}:${JSON.stringify(form)}`);
-      setTxEditForm(null);
-      await loadData();
-      setTxActionResult({
-        title: "최근 이력 수정 완료",
-        message: `${form.itemNumber} / ${form.designation} 이력이 수정되었습니다.`,
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "최근 이력 수정에 실패했습니다.");
+      if (mode === "new" && [400, 404, 422, 424].includes(response.status)) {
+        if (localStorage.getItem(correctionStorageKey) === JSON.stringify(operation)) {
+          localStorage.removeItem(correctionStorageKey);
+          setPendingCorrection(null);
+        }
+      }
+      setError(data?.error || "정정 완료를 확인하지 못했습니다. 다시 확인하거나 같은 요청을 재전송해 주세요.");
+    } catch {
+      setError("정정 완료를 확인하지 못했습니다. 연결이 복구되면 저장된 요청을 확인해 주세요.");
     } finally {
       correctionBusy.current = false;
       setSavingTxEdit(false);
     }
   }
 
+  async function confirmTransactionEdit(form: TxEditForm) {
+    const createdAt = new Date(`${form.txDate}T00:00:00+09:00`);
+    if (Number.isNaN(createdAt.getTime())) {
+      setError("수정할 날짜를 정확히 입력하세요.");
+      return;
+    }
+    await runCorrection({
+      requestId: crypto.randomUUID(), entryId: form.id, method: "PATCH",
+      label: `${form.itemNumber} / ${form.designation}`,
+      body: { txType: form.txType, qty: Number(form.qty), createdAt: createdAt.toISOString(),
+        memo: form.memo.trim() || null, isBGrade: form.isBGrade },
+    }, "new");
+  }
+
   async function deleteTransaction(tx: StockTransaction) {
-    if (!session?.access_token) {
+    if (!isAdmin || !session?.access_token) {
       setError("관리자 로그인 후 사용하세요.");
       return;
     }
-
-    setTxActionConfirm({
-      kind: "delete",
-      tx,
-    });
+    setTxActionConfirm({ kind: "delete", tx });
   }
 
   async function confirmDeleteTransaction(tx: StockTransaction) {
-    if (!session?.access_token || correctionBusy.current) return;
-    correctionBusy.current = true;
-    setError(null);
-    setTxActionConfirm(null);
-    try {
-      const res = await fetch(`/api/transactions/${tx.id}`, {
-        method: "DELETE",
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-          "Idempotency-Key": correctionKey(`delete:${tx.id}`),
-        },
-      });
-      const json = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(json.error || "최근 이력 삭제에 실패했습니다.");
-        return;
-      }
-      await loadData();
-      setTxActionResult({
-        title: "최근 이력 삭제 완료",
-        message: `${tx.parts?.item_number || "-"} 이력이 삭제되었고 재고도 함께 원복되었습니다.`,
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "최근 이력 삭제에 실패했습니다.");
-    } finally {
-      correctionBusy.current = false;
-    }
+    await runCorrection({
+      requestId: crypto.randomUUID(), entryId: tx.id, method: "DELETE",
+      label: `${tx.parts?.item_number || "-"} / ${tx.parts?.designation || "-"}`,
+    }, "new");
   }
+
+  const correctionRecovery = isAdmin && pendingCorrection ? (
+        <div className="panelNotice correctionRecovery" role="status">
+          <strong>이력 정정 확인 필요 · {pendingCorrection.method === "PATCH" ? "수정" : "삭제"}</strong>
+          <span>{pendingCorrection.label}</span>
+          <div className="actions">
+            <button className="btn secondary" type="button" disabled={savingTxEdit} onClick={() => void runCorrection(null, "check")}>서버 결과 확인</button>
+            <button className="btn secondary" type="button" disabled={savingTxEdit} onClick={() => void runCorrection(null, "retry")}>같은 정정 요청 다시 보내기</button>
+          </div>
+        </div>
+      ) : null;
 
   if (!authChecked || !session) {
     return (
@@ -2769,6 +2793,7 @@ export default function ManagementPage() {
         </section>
       ) : null}
 
+      {!txHistoryModalOpen && !txEditForm ? correctionRecovery : null}
       {inventoryLoadError ? (
         <div className="panelNotice" role="alert">재고 정보를 갱신하지 못했습니다. 표시된 재고가 이전 값일 수 있습니다. 새로고침해 주세요.</div>
       ) : null}
@@ -3314,14 +3339,14 @@ export default function ManagementPage() {
               </button>
             </div>
             {error ? <div className="panelNotice" role="alert">{error}</div> : null}
-            <section className="panel">
-            <div className="adminHeaderRow">
-              <h2 style={{ margin: 0 }}>입고/사용 이력</h2>
+            {!txEditForm ? correctionRecovery : null}
+            <section className="historyWorkspace">
+            <div className="historyListStatus">
               <div className="meta">
                 {txHistoryPage} / {txHistoryTotalPages} 페이지 · 현재 표시 {filteredTxHistory.length}건
               </div>
             </div>
-            <section className="quickStatsPanel" style={{ marginBottom: 12 }}>
+            <section className="quickStatsPanel historyMetrics">
               <div className="quickStatCard">
                 <div className="meta">오늘 처리 건수</div>
                 <strong>{todayHistory.length}건</strong>
@@ -3340,9 +3365,10 @@ export default function ManagementPage() {
                 {latestHistoryActor ? <div className="meta">최근 작업 {latestHistoryActor.actor}</div> : null}
               </div>
             </section>
-            <div className="formRow" style={{ marginBottom: 12 }}>
+            <div className="formRow historySearch">
               <input
                 className="input"
+                aria-label="이력 검색"
                 placeholder="품목번호 / 품명 / 파트번호 / 구분 / 메모 / 사용자 / 날짜 검색"
                 value={txHistorySearch}
                 onChange={(e) => { setTxHistoryPage(1); setTxHistorySearch(e.target.value); }}
@@ -4204,7 +4230,7 @@ export default function ManagementPage() {
               </form>
             </section>
 
-            <section className="panel adminSidePanel">
+            <aside className="panel adminSidePanel">
               <div className="adminBlock">
                 <div className="adminSectionHead" style={{ marginBottom: 10 }}>
                   <h3>등록 미리보기</h3>
@@ -4296,7 +4322,7 @@ export default function ManagementPage() {
                   </button>
                 </div>
               </div>
-            </section>
+            </aside>
           </div>
         ) : (
           <section className="panel">
@@ -4681,7 +4707,7 @@ export default function ManagementPage() {
 
       {txEditForm ? (
         <AppDialog label="최근 이력 수정">
-          <div className="scannerModal">
+          <div className="scannerModal correctionEditor">
             <div className="adminHeaderRow" style={{ marginBottom: 8 }}>
               <h2 style={{ margin: 0 }}>최근 이력 수정</h2>
               <button className="btn secondary small" type="button" onClick={() => setTxEditForm(null)}>
@@ -4689,6 +4715,7 @@ export default function ManagementPage() {
               </button>
             </div>
             {error ? <div className="panelNotice" role="alert">{error}</div> : null}
+            {correctionRecovery}
             <form onSubmit={submitTransactionEdit}>
               <div className="formRow">
                 <label className="label">품목</label>
