@@ -28,3 +28,25 @@ The test reads the Supabase URL from `web/.env.local` to name a fake auth cookie
 Chrome uses a temporary profile, and the test intercepts all application API and external requests with fixtures.
 No test run needs a live database.
 
+# Isolated PostgreSQL tests
+
+From the repository root, run `PG_BIN=/opt/homebrew/opt/postgresql@17/bin node web/tests/inventory-db.mjs`
+with PostgreSQL 17 tools installed. On other systems, set `PG_BIN` to the absolute
+directory containing `initdb`, `pg_ctl`, and `psql`. The runner starts and stops
+its own disposable PostgreSQL cluster and verifies the data directory and Unix
+socket connection before applying `supabase/schema.sql` and `supabase/auth_roles.sql`.
+It does not accept a database URL, read `.env.local`, or listen on TCP.
+
+This suite exercises repository SQL through PostgreSQL sessions. It uses minimal
+Auth and Storage fixtures and explicit fixture grants to model Supabase-managed
+objects. It does not verify deployed grants, token issuance or expiry, the
+PostgREST gateway, or HTTP faults. The grade and duplicate tests characterize
+known behavior in the checked-in SQL; a passing run does not mean those risks
+are mitigated.
+
+For an Auth/HTTP integration run, use a separate local Supabase stack with
+synthetic users only. Confirm the app points to the local stack before issuing
+any writes, then inject failures at the gateway before dispatch, after commit,
+and between reclassification calls. Compare each response to fixture stock and
+transaction rows. Never point a fault-injection run at a deployed database.
+

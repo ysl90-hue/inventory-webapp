@@ -40,6 +40,7 @@ try {
     updated_at: "2026-12-04T00:00:00Z", created_at: "2026-12-04T00:00:00Z",
   }));
   let stockPosts = 0;
+  let viewerRole = "admin";
   let inventoryReads = 0;
   let staleNextRead = false;
   let failNextRead = false;
@@ -65,7 +66,8 @@ try {
       });
       return;
     }
-    if (target.origin === url && !target.pathname.startsWith("/api/")) {
+    if (target.origin === url && !target.pathname.startsWith("/api/") &&
+        (request.method === "GET" || request.method === "HEAD")) {
       await send("Fetch.continueRequest", { requestId });
       return;
     }
@@ -89,7 +91,7 @@ try {
     }
     const data = ({
       "/api/parts": { data: parts },
-      "/api/me": { data: { role: "admin", displayName: "Mock" } },
+      "/api/me": { data: { role: viewerRole, displayName: "Mock" } },
       "/api/transactions": {
         data: [{ id: "mock-tx", part_id: "0", tx_type: "IN", qty: 3, is_b_grade: false,
           parts: parts[0], created_at: "2026-12-04T00:00:00Z", memo: "테스트 메모".repeat(30) }],
@@ -239,6 +241,9 @@ try {
   assert.equal(await evaluate(`${basket}.querySelector(".quantityInput").value`), "2");
   assert.equal(await evaluate(`${basket}.textContent.includes("전체 입고처리")`), true);
   assert.equal(await evaluate('document.querySelector(".basketJump").getAttribute("href")'), "#work-basket");
+  await evaluate('document.querySelector(".basketJump").click()');
+  await until(() => evaluate('location.hash === "#work-basket"'));
+  assert.equal(await evaluate(`${basket}.querySelector(".quantityInput").value`), "2");
   console.log("Category search → basket → quantity → refreshed stock → history → cancel type change passed");
   await evaluate(`(() => {
     const RealDate = Date;
@@ -292,6 +297,23 @@ try {
   await until(() => evaluate(`!${basket}.textContent.includes("저장 여부 확인이 필요한 이전 작업")`));
   assert.equal(stockPosts, 2);
   console.log("Mixed partial batch, cancel, reload and confirmed review release passed");
+  viewerRole = "user";
+  await evaluate(`(() => {
+    localStorage.setItem("inventory-review:1", "pending");
+    localStorage.setItem("inventory-review:2", "pending");
+  })()`);
+  await send("Page.reload");
+  await until(() => evaluate(`[...${basket}.querySelectorAll("button")].filter(button => button.textContent === "확인 후 제한 해제").length === 2`));
+  await evaluate('window.confirm = () => true');
+  await clickButton(basket, "확인 후 제한 해제");
+  assert.equal(await evaluate(`[...${basket}.querySelectorAll("button")].filter(button => button.textContent === "확인 후 제한 해제").length`), 1);
+  await clickButton("document", "품종등록");
+  await until(() => evaluate('document.body.textContent.includes("품종등록은 관리자 계정만 사용할 수 있습니다.")'));
+  await evaluate('document.querySelector(".todayFlow").click()');
+  await until(() => evaluate(`${history}?.textContent.includes("처리 수량")`));
+  assert.equal(await evaluate(`[...${history}.querySelectorAll("button")].some(button => ["수정", "삭제"].includes(button.textContent.trim()))`), false);
+  assert.equal(stockPosts, 2);
+  console.log("Two persisted reviews remain independent; mocked worker sees no admin history actions");
   socket.close();
 } finally {
   if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {
