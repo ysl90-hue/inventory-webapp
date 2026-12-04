@@ -6,9 +6,10 @@ export type ReleaseNote = {
 };
 
 export const RELEASE_NOTES_FORCE_OPEN_KEY = "inventory_release_notes_force_open_version";
-export const APP_VERSION = "v2.2.0";
+export const APP_VERSION = "v2.3.0";
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  { version: "v2.3.0", date: "2026-12-04", summary: "업무 화면을 재배치하고 관리자 이력 정정을 안정화했습니다.", items: ["구분 탐색과 바구니를 나란히 배치했습니다.", "이력 정정 시 재고와 이력이 하나의 트랜잭션으로 반영됩니다."] },
   { version: "v2.2.0", date: "2026-12-04", summary: "재고 저장과 교대 근무일을 개선했습니다.", items: ["등급별 재고 검증, B급 재분류 및 중복 요청 검증을 서버에서 처리합니다.", "기본 작업일은 KST 오전 07시 기준으로 적용됩니다."] },
   {
     version: "v2.1.6",

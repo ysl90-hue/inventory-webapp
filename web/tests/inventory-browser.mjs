@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 
 const url = "http://127.0.0.1:3103";
 const chromePath = process.env.CHROME_BIN || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -99,7 +99,7 @@ try {
           parts: parts[0], created_at: "2026-12-04T00:00:00Z", memo: "테스트 메모".repeat(30) }],
         total: 101, recentDates: { lastIn: "2026-12-04T00:00:00Z" },
       },
-      "/api/app-version": { version: "v2.2.0" },
+      "/api/app-version": { version: "v2.3.0" },
       "/api/stock": { result: null },
     })[target.pathname] || { data: [] };
     await send("Fetch.fulfillRequest", {
@@ -124,9 +124,14 @@ try {
   await evaluate('document.querySelector(".releaseModal .actions button").click()');
   const low = 'document.querySelector(\'dialog[aria-label="부족 재고 품목 보기"]\')';
   const recent = 'document.querySelector(\'dialog[aria-label="선택 품목 최근 이력"]\')';
-  for (const width of [1280, 820, 390]) {
+  for (const width of [1920, 1440, 1280, 1024, 820, 768, 320, 390]) {
     await send("Emulation.setDeviceMetricsOverride", { width, height: 680, deviceScaleFactor: 1, mobile: false });
     await sleep(200);
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, `horizontal overflow at ${width}px`);
+    if (process.env.INVENTORY_SCREENSHOT_PREFIX) {
+      const screenshot = await send("Page.captureScreenshot", { format: "png" });
+      await writeFile(`${process.env.INVENTORY_SCREENSHOT_PREFIX}-${width}.png`, Buffer.from(screenshot.data, "base64"));
+    }
     await evaluate('document.querySelector(".lowStock").click()');
     const openRecent = `[...${low}.querySelectorAll("button")].find(button => button.textContent.trim() === "최근 이력")`;
     await until(() => evaluate(`Boolean(${openRecent})`));
@@ -192,6 +197,21 @@ try {
   await until(() => evaluate(`${history}?.textContent.includes("처리 수량") && ${history}.textContent.includes("1 / 2 페이지")`));
   await clickButton(history, "다음 100건");
   await until(() => evaluate(`${history}.textContent.includes("2 / 2 페이지")`));
+  await evaluate(`(() => {
+    const RealDate = Date;
+    window.fixtureHistoryClock = "2026-12-04T21:59:00Z";
+    window.Date = class extends RealDate {
+      constructor(...args) { super(...(args.length ? args : [window.fixtureHistoryClock])); }
+    };
+    window.restoreHistoryClock = () => { window.Date = RealDate; };
+  })()`);
+  await clickButton(history, "오늘");
+  await until(() => evaluate(`[...${history}.querySelectorAll('input[type=date]')].every(input => input.value === "2026-12-04")`));
+  await evaluate(`window.fixtureHistoryClock = "2026-12-04T22:00:00Z";
+    document.dispatchEvent(new Event("visibilitychange"));`);
+  await until(() => evaluate(`[...${history}.querySelectorAll('input[type=date]')].every(input => input.value === "2026-12-05")`));
+  await evaluate("window.restoreHistoryClock()");
+  console.log("Today history rolls over at 07:00 KST");
   await clickButton(history, "초기화");
   await clickButton(history, "수정");
   const edit = dialog("최근 이력 수정");
@@ -270,6 +290,9 @@ try {
   await clickButton(basket, "전체 입고처리");
   assert.equal(await evaluate(`${save}.textContent.includes("2026-12-01")`), true);
   console.log("KST work-date cutoff preview and manually selected work date verified");
+  await clickButton(save, "다시 확인");
+  await clickButton(basket, "자동 적용");
+  await clickButton(basket, "전체 입고처리");
   await evaluate(`(() => {
     const button = [...${save}.querySelectorAll("button")].find(button => button.textContent.trim() === "전체 입고처리");
     button.click();
@@ -278,6 +301,8 @@ try {
   const result = dialog("작업 바구니 처리 결과");
   await until(() => evaluate(`${result}?.textContent.includes("저장 여부를 확인할 수 없습니다")`));
   assert.equal(stockPosts, 2);
+  assert.equal(stockPayloads[0].workDate, null);
+  assert.equal(stockPayloads[1].workDate, "2026-12-01");
   assert.equal(await evaluate(`${basket}.querySelectorAll(".quantityInput").length`), 2);
   assert.equal(await evaluate(`${result}.textContent.includes("미처리")`), true);
   console.log("Double submit → confirmed success + uncertain reply → only unresolved item retained");

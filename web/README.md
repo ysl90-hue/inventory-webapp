@@ -74,8 +74,19 @@ administrator reconcile these separately before allowing affected legacy work
 to be repeated. A missing server result is inconclusive while a request may
 still be running. A different request UUID is a different operation.
 
-The transaction-history edit and delete paths still use the legacy multi-step
-admin workflow. Avoid concurrent ledger corrections and stock work during
-cutover validation. A separate atomic correction flow is needed to make those
-admin actions safe under concurrent stock changes.
+For v2.3.0, apply `supabase/stock_corrections_v3.sql` after
+`supabase/stock_atomic_v2.sql`. This revokes direct ledger update/delete grants
+and adds the admin-only atomic correction RPC and internal audit log.
+During cutover, suspend legacy correction clients and verify that the old
+direct-write path cannot be used. Do not run the two migrations in reverse.
+Reclassification links in legacy entries are inferred conservatively from
+grade, memo and matching record attributes. Singles that may belong to a pair
+are blocked pending an explicitly designed pair-correction workflow.
+
+Review deployed function grants read-only before and after the cutover using
+`information_schema.routine_privileges` and `pg_policies`. Include
+`save_stock_operation`, `correct_stock_entry`, the old stock RPC and the
+ledger tables. Keep the correction audit table and stock request table in
+the backup and preserve both through rollback. Verify the new app against
+staging before resuming writes. A missing RPC is a stop condition.
 

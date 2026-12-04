@@ -2013,6 +2013,160 @@ body:has(.scannerOverlay[open]) {
 }
 
 @media screen {
+  .workspaceHeader {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 12px;
+  }
+
+  .workspaceBrand span,
+  .loginBrandMark {
+    font-size: .75rem;
+    color: var(--accent-strong);
+    font-weight: 750;
+  }
+
+  .workspaceBrand h1 {
+    margin: 2px 0 0;
+    font-size: 1.45rem;
+    white-space: nowrap;
+  }
+
+  .workspaceTools .tabNav {
+    padding: 0;
+    background: transparent;
+  }
+
+  .workspaceTools .authRow {
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .workspaceHeader .tabButton,
+  .workspaceHeader .btn {
+    min-height: 44px;
+  }
+
+  .spotlightStats .statCard {
+    padding: 10px 12px;
+  }
+
+  .spotlightStats .statValue {
+    font-size: 1.2rem;
+  }
+
+  .spotlightStats .latestTouch .statValue {
+    overflow-wrap: anywhere;
+    white-space: normal;
+    font-size: .94rem;
+  }
+
+  .latestTouch summary {
+    min-height: 44px;
+    cursor: pointer;
+  }
+
+  .latestTouchPreview {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    margin-top: 5px;
+  }
+
+  .latestTouch[open] .latestTouchPreview {
+    display: none;
+  }
+
+  .inventoryResultsColumn {
+    display: grid;
+    gap: 10px;
+  }
+
+  .inventoryResultsColumn .searchCommandPanel {
+    margin: 0;
+    background: var(--card);
+  }
+
+  .inventoryResultsColumn .searchPanelHead {
+    margin-bottom: 0;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  .inventoryResultsColumn .toolbarSearch {
+    margin-top: 12px;
+  }
+
+  .loginPage {
+    max-width: 800px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+    gap: 20px;
+    align-items: start;
+  }
+
+  .loginBrand,
+  .loginForm {
+    padding: 24px;
+  }
+
+  .loginForm .authRow {
+    display: grid;
+  }
+
+  .loginForm .input,
+  .loginForm .btn {
+    min-height: 44px;
+  }
+
+  .loginPage > .panel:not(.loginForm) {
+    grid-column: 1 / -1;
+  }
+
+  @media (max-width: 1024px) {
+    .workspaceHeader {
+      grid-template-columns: auto 1fr;
+    }
+
+    .workspaceHeader .workspaceTools:last-child {
+      grid-column: 1 / -1;
+    }
+
+    .workspaceHeader .authRow {
+      flex-direction: row;
+      justify-content: space-between !important;
+    }
+
+    .spotlightStats {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 680px) {
+    .workspaceHeader, .loginPage {
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+
+    .workspaceHeader .authRow {
+      align-items: flex-start;
+    }
+
+    .workspaceHeader .tabNav,
+    .workspaceHeader .actions {
+      flex-wrap: wrap;
+    }
+
+    .loginBrand, .loginForm {
+      padding: 16px;
+    }
+  }
+
   .panel,
   .authBox,
   .statCard,

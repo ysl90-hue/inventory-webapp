@@ -1542,9 +1542,8 @@ export default function ManagementPage() {
       }));
   }, [filteredParts, searchGroupBy]);
   const todayHistory = useMemo(() => {
-    const today = formatWorkDate();
-    return txHistorySummary.filter((tx) => formatKstDateInput(tx.created_at) === today);
-  }, [txHistorySummary]);
+    return txHistorySummary.filter((tx) => formatKstDateInput(tx.created_at) === basketToday);
+  }, [txHistorySummary, basketToday]);
   useEffect(() => {
     if (search.trim().length > 0) {
       setSearchAssistOpen(true);
@@ -1981,12 +1980,22 @@ export default function ManagementPage() {
   }
 
   useEffect(() => {
-    if (txBasketConfirmOpen || txBasketSubmitting || selectedBasketDate !== null) return;
     const update = () => setBasketToday(formatWorkDate());
     update();
     const timer = window.setInterval(update, 30_000);
-    return () => window.clearInterval(timer);
-  }, [selectedBasketDate, txBasketConfirmOpen, txBasketSubmitting]);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (txHistoryPeriod !== "TODAY" || txHistoryStartDate === basketToday) return;
+    setTxHistoryStartDate(basketToday);
+    setTxHistoryEndDate(basketToday);
+    setTxHistoryPage(1);
+  }, [basketToday, txHistoryPeriod, txHistoryStartDate]);
 
   function saveGlobalMinimumStock() {
     try {
@@ -2147,6 +2156,7 @@ export default function ManagementPage() {
     let start = "";
 
     if (period === "TODAY") {
+      setBasketToday(end);
       start = end;
     } else if (period === "7D") {
       const date = new Date(today);
@@ -2526,7 +2536,7 @@ export default function ManagementPage() {
       designation: tx.parts?.designation || "-",
       txType: tx.tx_type,
       qty: String(tx.qty),
-      txDate: formatDateInput(tx.created_at),
+      txDate: formatKstDateInput(tx.created_at),
       memo: tx.memo || "",
       isBGrade: Boolean(tx.is_b_grade),
     });
@@ -2548,14 +2558,27 @@ export default function ManagementPage() {
     });
   }
 
+  const correctionKeys = useRef(new Map<string, string>());
+  const correctionBusy = useRef(false);
+
+  function correctionKey(operation: string) {
+    const key = `${session?.user.id}:${operation}`;
+    const existing = correctionKeys.current.get(key);
+    if (existing) return existing;
+    const requestId = crypto.randomUUID();
+    correctionKeys.current.set(key, requestId);
+    return requestId;
+  }
+
   async function confirmTransactionEdit(form: TxEditForm) {
-    if (!session?.access_token) return;
+    if (!session?.access_token || correctionBusy.current) return;
+    correctionBusy.current = true;
     setError(null);
     setSavingTxEdit(true);
     setTxActionConfirm(null);
 
     try {
-      const createdAt = form.txDate ? new Date(`${form.txDate}T00:00:00`) : null;
+      const createdAt = form.txDate ? new Date(`${form.txDate}T00:00:00+09:00`) : null;
       if (!createdAt || Number.isNaN(createdAt.getTime())) {
         setError("수정할 날짜를 정확히 입력하세요.");
         return;
@@ -2565,6 +2588,7 @@ export default function ManagementPage() {
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${session.access_token}`,
+          "Idempotency-Key": correctionKey(JSON.stringify(form)),
         },
         body: JSON.stringify({
           txType: form.txType,
@@ -2579,6 +2603,7 @@ export default function ManagementPage() {
         setError(json.error || "최근 이력 수정에 실패했습니다.");
         return;
       }
+      correctionKeys.current.delete(`${session.user.id}:${JSON.stringify(form)}`);
       setTxEditForm(null);
       await loadData();
       setTxActionResult({
@@ -2588,6 +2613,7 @@ export default function ManagementPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "최근 이력 수정에 실패했습니다.");
     } finally {
+      correctionBusy.current = false;
       setSavingTxEdit(false);
     }
   }
@@ -2605,7 +2631,8 @@ export default function ManagementPage() {
   }
 
   async function confirmDeleteTransaction(tx: StockTransaction) {
-    if (!session?.access_token) return;
+    if (!session?.access_token || correctionBusy.current) return;
+    correctionBusy.current = true;
     setError(null);
     setTxActionConfirm(null);
     try {
@@ -2613,6 +2640,7 @@ export default function ManagementPage() {
         method: "DELETE",
         headers: {
           Authorization: `Bearer ${session.access_token}`,
+          "Idempotency-Key": correctionKey(`delete:${tx.id}`),
         },
       });
       const json = (await res.json()) as { error?: string };
@@ -2627,6 +2655,8 @@ export default function ManagementPage() {
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : "최근 이력 삭제에 실패했습니다.");
+    } finally {
+      correctionBusy.current = false;
     }
   }
 
@@ -2645,11 +2675,41 @@ export default function ManagementPage() {
 
   return (
     <main className="page">
-      <header className="header heroHeader">
-        <div className="heroIntro">
-          <div className="heroEyebrow">SAMYANG</div>
-          <h1 className="title heroTitle">6호기 파트 관리 프로그램</h1>
+      <header className="workspaceHeader">
+        <div className="workspaceBrand"><span>SAMYANG / 6호기</span><h1>파트 관리</h1></div>
+      <div className="workspaceTools">
+        <div className="tabNav" aria-label="업무 메뉴">
+          <button className={`tabButton ${activeTab === "inventory" ? "active" : ""}`} type="button" onClick={() => setActiveTab("inventory")}>
+            재고관리
+          </button>
+          <button className={`tabButton ${activeTab === "admin" ? "active" : ""}`} type="button" onClick={() => setActiveTab("admin")}>
+            품종등록
+          </button>
         </div>
+      </div>
+
+      <div className="workspaceTools">
+        <div className="authRow" style={{ justifyContent: "flex-end" }}>
+          <div className="authMetaBlock">
+            <div className="meta">
+              {authDisplayName || session.user.email?.split("@")[0] || "Logged in"} {"·"} <strong>{isAdmin ? "ADMIN" : "USER"}</strong>
+            </div>
+            <VersionHistory compact autoOpenOnMount />
+          </div>
+          <div className="actions">
+            <button className="btn secondary small" type="button" onClick={() => setHelpOpen(true)}>
+              도움말
+            </button>
+            <button className="btn secondary small" type="button" onClick={() => void loadData()}>
+              새로고침
+            </button>
+            <button className="btn secondary small" type="button" onClick={() => void signOut()}>
+              로그아웃
+            </button>
+          </div>
+        </div>
+      </div>
+
       </header>
 
       <section className="statsGrid spotlightStats" aria-label="요약 정보">
@@ -2668,12 +2728,15 @@ export default function ManagementPage() {
           <div className="statValue">기록 조회</div>
           <div className="meta">오늘 {todayHistory.length}건 · 전체 기록 조회</div>
         </button>
-        <div className="statCard spotlight latestTouch">
-          <div className="meta">최근 상태</div>
+        <details className="statCard spotlight latestTouch">
+          <summary>
+            <span className="meta">최근 상태</span>
+            <strong className="latestTouchPreview">{latestHistoryActor?.item || "최근 작업 없음"}</strong>
+          </summary>
           <div className="statValue">{latestHistoryActor?.item || "최근 작업 없음"}</div>
           <div className="meta">{latestHistoryActor ? `마지막 수정자 ${latestHistoryActor.actor}` : "마지막 수정자 정보 없음"}</div>
           <div className="meta">{latestHistoryActor ? `수정일 ${formatDisplayDate(latestHistoryActor.createdAt)}` : "수정일 정보 없음"}</div>
-        </div>
+        </details>
       </section>
 
       {versionNotice ? (
@@ -2705,39 +2768,6 @@ export default function ManagementPage() {
           </div>
         </section>
       ) : null}
-
-      <section className="panel" style={{ marginBottom: 14 }}>
-        <div className="authRow" style={{ justifyContent: "space-between" }}>
-          <div className="authMetaBlock">
-            <div className="meta">
-              {authDisplayName || session.user.email?.split("@")[0] || "Logged in"} {"·"} <strong>{isAdmin ? "ADMIN" : "USER"}</strong>
-            </div>
-            <VersionHistory compact autoOpenOnMount />
-          </div>
-          <div className="actions">
-            <button className="btn secondary small" type="button" onClick={() => setHelpOpen(true)}>
-              도움말
-            </button>
-            <button className="btn secondary small" type="button" onClick={() => void loadData()}>
-              새로고침
-            </button>
-            <button className="btn secondary small" type="button" onClick={() => void signOut()}>
-              로그아웃
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section className="panel" style={{ marginBottom: 14 }}>
-        <div className="tabNav" role="tablist" aria-label="관리 탭">
-          <button className={`tabButton ${activeTab === "inventory" ? "active" : ""}`} type="button" onClick={() => setActiveTab("inventory")}>
-            재고관리
-          </button>
-          <button className={`tabButton ${activeTab === "admin" ? "active" : ""}`} type="button" onClick={() => setActiveTab("admin")}>
-            품종등록
-          </button>
-        </div>
-      </section>
 
       {inventoryLoadError ? (
         <div className="panelNotice" role="alert">재고 정보를 갱신하지 못했습니다. 표시된 재고가 이전 값일 수 있습니다. 새로고침해 주세요.</div>
@@ -2784,106 +2814,8 @@ export default function ManagementPage() {
 
       {activeTab === "inventory" ? (
         <>
-          <section className="toolbarPanel panel searchCommandPanel" aria-label="검색 및 필터">
-            <div className="searchPanelHead">
-              <div>
-                <h2 style={{ margin: 0 }}>빠른 검색</h2>
-                <div className="meta">품목번호와 품명으로 찾을 때만 펼쳐 사용하는 보조 검색입니다.</div>
-              </div>
-              <div className="actions">
-                <button className="btn secondary small" type="button" onClick={() => openScanner("search")}>
-                  바코드/QR 스캔
-                </button>
-                <button className="btn secondary small" type="button" onClick={() => setQuickSearchOpen((value) => !value)}>
-                  {quickSearchOpen ? "빠른 검색 접기" : "빠른 검색 펼치기"}
-                </button>
-              </div>
-            </div>
-            {quickSearchOpen ? (
-              <>
-                <div className="toolbarSearch">
-                  <select className="select" value={searchField} onChange={(e) => setSearchField(e.target.value as PartSearchField)}>
-                    <option value="all">전체</option>
-                    <option value="designation">품목명</option>
-                    <option value="itemNumber">파트번호</option>
-                  </select>
-                  <div className="inlineFieldRow">
-                    <input
-                      className="input"
-                      placeholder="검색 조건에 맞는 값을 입력하세요"
-                      value={searchInput}
-                      onChange={(e) => setSearchInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          submitSearch();
-                        }
-                      }}
-                    />
-                  </div>
-                  <button className="btn" type="button" onClick={submitSearch}>
-                    검색
-                  </button>
-                </div>
-                <div className="filterChips" aria-label="정렬">
-                  <button className={`btn secondary small ${partsSort === "item" ? "activeChoice" : ""}`} type="button" onClick={() => setPartsSort("item")}>
-                    품목번호순
-                  </button>
-                  <button
-                    className={`btn secondary small ${partsSort === "designation" ? "activeChoice" : ""}`}
-                    type="button"
-                    onClick={() => setPartsSort("designation")}
-                  >
-                    품명순
-                  </button>
-                  <button className={`btn secondary small ${partsSort === "stockAsc" ? "activeChoice" : ""}`} type="button" onClick={() => setPartsSort("stockAsc")}>
-                    재고낮은순
-                  </button>
-                  <button className={`btn secondary small ${partsSort === "stockDesc" ? "activeChoice" : ""}`} type="button" onClick={() => setPartsSort("stockDesc")}>
-                    재고높은순
-                  </button>
-                </div>
-                <div className="toolbarActions">
-                  <button className={`btn ${showLowOnly ? "" : "secondary"}`} type="button" onClick={() => setShowLowOnly((v) => !v)}>
-                    {showLowOnly ? "부족 재고만" : "전체 보기"}
-                  </button>
-                  <button className="btn secondary" type="button" onClick={clearSearch}>
-                    검색초기화
-                  </button>
-                </div>
-              </>
-            ) : (
-              <div className="panelNotice">
-                기본 탐색은 아래 구분/위치 버튼을 사용합니다. 품목번호나 품명이 필요할 때만 빠른 검색을 펼쳐주세요.
-              </div>
-            )}
-          </section>
-
-          {search.trim().length > 0 || hasActiveSearchAssistSelection ? (
-            <section className="panel quickStatsPanel">
-              <div className="quickStatCard">
-                <div className="meta">{search.trim().length > 0 ? "검색어" : "현재 보기"}</div>
-                <strong>
-                  {search.trim().length > 0
-                    ? search
-                    : hasActiveSearchAssistSelection && searchCategoryFilter !== "ALL"
-                      ? `구분 ${searchCategoryFilter}`
-                      : hasActiveSearchAssistSelection && searchPositionFilter !== "ALL"
-                        ? `위치 ${searchPositionFilter}`
-                        : "전체"}
-                </strong>
-              </div>
-              <div className="quickStatCard">
-                <div className="meta">검색 결과</div>
-                <strong>{filteredParts.length}건</strong>
-              </div>
-              <div className="quickStatCard">
-                <div className="meta">빠른 안내</div>
-                <div className="meta">검색 결과의 선택 버튼으로 작업 바구니에 품목을 담을 수 있습니다.</div>
-              </div>
-            </section>
-          ) : null}
-
+          <div className="inventoryManagementGrid">
+            <div className="inventoryResultsColumn">
           <section className="panel" style={{ marginBottom: 14 }}>
             <div className="adminHeaderRow">
               <div>
@@ -2976,8 +2908,76 @@ export default function ManagementPage() {
             )}
           </section>
 
-          <div className="inventoryManagementGrid">
-            <div className="inventoryResultsColumn">
+          <section className="toolbarPanel panel searchCommandPanel" aria-label="검색 및 필터">
+            <div className="searchPanelHead">
+              <div>
+                <h2 style={{ margin: 0 }}>빠른 검색</h2>
+              </div>
+              <div className="actions">
+                <button className="btn secondary small" type="button" onClick={() => openScanner("search")}>
+                  바코드/QR 스캔
+                </button>
+                <button className="btn secondary small" type="button" onClick={() => setQuickSearchOpen((value) => !value)}>
+                  {quickSearchOpen ? "빠른 검색 접기" : "빠른 검색 펼치기"}
+                </button>
+              </div>
+            </div>
+            {quickSearchOpen ? (
+              <>
+                <div className="toolbarSearch">
+                  <select className="select" value={searchField} onChange={(e) => setSearchField(e.target.value as PartSearchField)}>
+                    <option value="all">전체</option>
+                    <option value="designation">품목명</option>
+                    <option value="itemNumber">파트번호</option>
+                  </select>
+                  <div className="inlineFieldRow">
+                    <input
+                      className="input"
+                      placeholder="검색 조건에 맞는 값을 입력하세요"
+                      value={searchInput}
+                      onChange={(e) => setSearchInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          submitSearch();
+                        }
+                      }}
+                    />
+                  </div>
+                  <button className="btn" type="button" onClick={submitSearch}>
+                    검색
+                  </button>
+                </div>
+                <div className="filterChips" aria-label="정렬">
+                  <button className={`btn secondary small ${partsSort === "item" ? "activeChoice" : ""}`} type="button" onClick={() => setPartsSort("item")}>
+                    품목번호순
+                  </button>
+                  <button
+                    className={`btn secondary small ${partsSort === "designation" ? "activeChoice" : ""}`}
+                    type="button"
+                    onClick={() => setPartsSort("designation")}
+                  >
+                    품명순
+                  </button>
+                  <button className={`btn secondary small ${partsSort === "stockAsc" ? "activeChoice" : ""}`} type="button" onClick={() => setPartsSort("stockAsc")}>
+                    재고낮은순
+                  </button>
+                  <button className={`btn secondary small ${partsSort === "stockDesc" ? "activeChoice" : ""}`} type="button" onClick={() => setPartsSort("stockDesc")}>
+                    재고높은순
+                  </button>
+                </div>
+                <div className="toolbarActions">
+                  <button className={`btn ${showLowOnly ? "" : "secondary"}`} type="button" onClick={() => setShowLowOnly((v) => !v)}>
+                    {showLowOnly ? "부족 재고만" : "전체 보기"}
+                  </button>
+                  <button className="btn secondary" type="button" onClick={clearSearch}>
+                    검색초기화
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </section>
+
           <section className="panel">
             <div className="adminHeaderRow">
               <h2 style={{ margin: 0 }}>검색 결과</h2>

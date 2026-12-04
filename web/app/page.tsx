@@ -234,10 +234,11 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="page">
-      <header className="header">
+    <main className="page loginPage">
+      <header className="loginBrand">
         <div>
-          <h1 className="title">6호기 파트 관리 프로그램</h1>
+          <span className="loginBrandMark">SAMYANG / 6호기</span>
+          <h1 className="title">파트 관리</h1>
         </div>
         <VersionHistory />
       </header>
@@ -248,13 +249,14 @@ export default function LoginPage() {
         </section>
       ) : null}
 
-      <section className="panel" style={{ maxWidth: 680, margin: "0 auto" }}>
-        <h2>계정</h2>
+      <section className="panel loginForm">
+        <h2>로그인</h2>
         <form className="authStack" onSubmit={handleLoginSubmit}>
           <div className="authRow">
             <input
               className="input"
               type="text"
+              aria-label="성명"
               placeholder="성명"
               value={displayName}
               autoComplete="off"
@@ -269,6 +271,7 @@ export default function LoginPage() {
             <input
               className="input"
               type="email"
+              aria-label="이메일"
               placeholder="아이디 (이메일)"
               value={email}
               autoComplete="off"
@@ -281,6 +284,7 @@ export default function LoginPage() {
             <input
               className="input"
               type="password"
+              aria-label="비밀번호"
               placeholder="비밀번호"
               value={password}
               autoComplete="off"

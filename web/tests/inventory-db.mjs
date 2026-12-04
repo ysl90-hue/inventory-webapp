@@ -188,6 +188,37 @@ try {
   await concurrent("New RPC grade shortage race", 5,
     save(12,"OUT",4), save(13,"OUT",4), { total: 1, entries: 1, b: 0, actors: 1 }, true);
   console.log("Atomic RPC: grade shortage, authenticated access, duplicate/concurrent replay, actor isolation, work date and rollback verified");
+  await script("stock_corrections_v3.sql");
+  await reset(5);
+  await query(`${role(user)} ${save(20,"IN",3,true)}`);
+  const entry = await query("select id from stock_transactions;");
+  const edit = `select public.correct_stock_entry('${id(21)}','${entry}',false,'IN',4,null,'2026-12-04T00:00:00+09',true);`;
+  await assert.rejects(query(`${role(user)} ${edit}`), /Admin required/);
+  await Promise.all([query(`${role(admin)} ${edit}`), query(`${role(admin)} ${edit}`), query(`${role(user)} ${save(22,"OUT",1,true)}`)]);
+  assert.deepEqual(await snapshot(), { total: 8, entries: 2, b: 3, actors: 1 });
+  assert.equal(await query("select count(*) from stock_correction_log where before_entry->>'qty'='3.00' and after_entry->>'qty'='4.00';"), "1");
+  const remove = (request, target) =>
+    `select public.correct_stock_entry('${id(request)}','${target}',true,null,null,null,null,null);`;
+  await assert.rejects(query(`${role(admin)} ${remove(23,entry)}`), /Correction would reduce insufficient stock/);
+  const usage = await query("select id from stock_transactions where tx_type='OUT';");
+  await query(`${role(admin)} ${remove(24,usage)}`);
+  await query(`${role(admin)} ${remove(24,usage)}`);
+  await query(`${role(admin)} ${remove(25,entry)}`);
+  assert.deepEqual(await snapshot(), { total: 5, entries: 0, b: 0, actors: 0 });
+  await query(`${role(user)} ${save(26,"OUT",2,false,true)}`);
+  for (const linked of (await query("select id from stock_transactions;")).split("\n")) {
+    await assert.rejects(query(`${role(admin)} ${remove(27,linked)}`), /Linked reclassification/);
+  }
+  await query(`${role(user)} ${save(28,"IN",2)}`);
+  const normal = await query("select id from stock_transactions where tx_type='IN' and not is_b_grade;");
+  await query(`create function public.fixture_reject_delete() returns trigger language plpgsql as $$
+    begin raise exception 'Fixture correction failure'; end $$;
+    create trigger fixture_reject_delete before delete on stock_transactions
+      for each row execute function fixture_reject_delete();`);
+  await assert.rejects(query(`${role(admin)} ${remove(29,normal)}`), /Fixture correction failure/);
+  assert.deepEqual(await snapshot(), { total: 7, entries: 3, b: 2, actors: 1 });
+  assert.equal(await query(`select count(*) from stock_correction_log where request_id='${id(29)}';`), "0");
+  console.log("Admin correction: role, concurrency, audit, duplicate edit/delete, grade guard, linked history and rollback verified");
 } finally {
   if (started) await pg("pg_ctl", ["-D", data, "-m", "immediate", "-w", "stop"]);
   await rm(root, { recursive: true, force: true });
