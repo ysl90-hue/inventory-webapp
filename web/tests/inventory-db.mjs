@@ -140,10 +140,54 @@ try {
   assert.deepEqual(await snapshot(), { total: 5, entries: 2, b: 0, actors: 1 });
   console.log("Successful compensation restores stock and leaves two ledger entries");
 
+  await script("stock_atomic_v2.sql");
+  const id = (n) => `00000000-0000-0000-0001-${String(n).padStart(12, "0")}`;
+  const save = (n, type, qty, b = false, convert = false, date = "null") =>
+    `select public.save_stock_operation('${id(n)}','${part}','${type}',${qty},null,${date},${b},${convert});`;
   await reset(5);
-  await query(`${role(user)} ${tx("OUT", 1, true)}`);
-  assert.deepEqual(await snapshot(), { total: 4, entries: 1, b: -1, actors: 1 });
-  console.log("Grade isolation gap: B-grade usage succeeds against positive total even with zero B-grade stock");
+  await assert.rejects(query(`set role anon; ${save(1,"IN",1)}`), /permission denied/);
+  await assert.rejects(query(`${role(user)} ${tx("IN",1)}`), /permission denied/);
+  await assert.rejects(query(`${role(user)} ${save(1,"OUT",1,true)}`), /Insufficient stock: B_GRADE/);
+  await assert.rejects(query(`${role(user)} ${save(1,"OUT",6)}`), /Insufficient stock: NORMAL/);
+  const request = `${role(user)} ${save(1,"OUT",2,false,true)}`;
+  const [first, second] = await Promise.all([query(request), query(request)]);
+  assert.deepEqual(JSON.parse(first), JSON.parse(second));
+  assert.deepEqual(await snapshot(), { total: 5, entries: 2, b: 2, actors: 1 });
+  await assert.rejects(query(`${role(user)} ${save(1,"OUT",1,false,true)}`), /Stock request conflict/);
+  await assert.rejects(query(`${role(admin)} ${save(1,"OUT",2,false,true)}`), /Stock request conflict/);
+  assert.equal(await query(`${role(admin)} select public.stock_operation_result('${id(1)}');`), "");
+  const savedDate = JSON.parse(first).workDate;
+  assert.equal(await query("select (((clock_timestamp() at time zone 'Asia/Seoul')-interval '7 hours')::date)::text;"), savedDate);
+  assert.equal(await query(`select count(*) from stock_transactions where (created_at at time zone 'Asia/Seoul')::date='${savedDate}';`), "2");
+  const boundaries = [
+    ["2026-12-04 06:59+09", "2026-12-03"], ["2026-12-04 07:00+09", "2026-12-04"],
+    ["2026-12-04 23:59+09", "2026-12-04"], ["2026-12-05 00:00+09", "2026-12-04"],
+    ["2027-01-01 06:59+09", "2026-12-31"], ["2027-01-01 07:00+09", "2027-01-01"],
+    ["2024-03-01 06:59+09", "2024-02-29"],
+  ];
+  for (const [instant, date] of boundaries) {
+    assert.equal(await query(`set time zone 'America/Los_Angeles'; select public.stock_work_date('${instant}');`), date);
+  }
+  await query(`${role(admin)} ${save(2,"IN",2,true,false,"'2024-02-29'")}`);
+  assert.deepEqual(await snapshot(), { total: 7, entries: 3, b: 4, actors: 2 });
+  await query(`create function public.fixture_reject_b() returns trigger language plpgsql as $$
+    begin if new.is_b_grade then raise exception 'B grade ledger failure'; end if; return new; end $$;
+    create trigger fixture_reject_b before insert on stock_transactions
+      for each row execute function fixture_reject_b();`);
+  await assert.rejects(query(`${role(user)} ${save(3,"OUT",1,false,true)}`), /B grade ledger failure/);
+  assert.deepEqual(await snapshot(), { total: 7, entries: 3, b: 4, actors: 2 });
+  assert.equal(await query(`select count(*) from stock_operation_requests where request_id='${id(3)}';`), "0");
+  await query("drop trigger fixture_reject_b on stock_transactions;");
+  await reset(5);
+  await query(`insert into stock_transactions(part_id,tx_type,qty,is_b_grade) values ('${part}','OUT',2,true);`);
+  await assert.rejects(query(`${role(user)} ${save(4,"OUT",1,true)}`), /Insufficient stock: B_GRADE/);
+  await query(`${role(user)} ${save(5,"IN",1,true)}`);
+  assert.deepEqual(await snapshot(), { total: 6, entries: 2, b: -1, actors: 1 });
+  await concurrent("New RPC independent inbound and usage", 5,
+    save(10,"IN",2,true), save(11,"OUT",3), { total: 4, entries: 2, b: 2, actors: 2 });
+  await concurrent("New RPC grade shortage race", 5,
+    save(12,"OUT",4), save(13,"OUT",4), { total: 1, entries: 1, b: 0, actors: 1 }, true);
+  console.log("Atomic RPC: grade shortage, authenticated access, duplicate/concurrent replay, actor isolation, work date and rollback verified");
 } finally {
   if (started) await pg("pg_ctl", ["-D", data, "-m", "immediate", "-w", "stop"]);
   await rm(root, { recursive: true, force: true });

@@ -1,92 +1,69 @@
 import { NextRequest, NextResponse } from "next/server";
-import { supabaseRest, supabaseRestAsUser } from "@/lib/supabase/rest";
-import { parseBooleanFlag, stockTransactionErrorMessage } from "@/lib/inventory";
+import { supabaseRestAsUser } from "@/lib/supabase/rest";
 
 export const runtime = "nodejs";
 
-export async function POST(req: NextRequest) {
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function error(message: string, status: number) {
+  return NextResponse.json({ error: message }, { status });
+}
+
+function bearer(req: Request) {
+  return req.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+}
+
+export async function GET(req: NextRequest) {
+  const token = bearer(req);
+  if (!token) return error("다시 로그인해 주세요.", 401);
+  const id = req.nextUrl.searchParams.get("requestId");
+  if (!id || !uuid.test(id)) return error("잘못된 저장 요청입니다.", 400);
   try {
-    const authHeader = req.headers.get("authorization");
-    const bearerToken =
-      authHeader && authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+    const res = await supabaseRestAsUser("/rpc/stock_operation_result", token, {
+      method: "POST", body: JSON.stringify({ p_request_id: id }),
+    });
+    if (!res.ok) return error("저장 상태를 확인할 수 없습니다.", res.status === 401 ? 401 : 503);
+    return NextResponse.json({ result: JSON.parse(await res.text()) }, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return error("저장 상태를 확인할 수 없습니다.", 503);
+  }
+}
 
-    const body = (await req.json()) as {
-      partId?: string;
-      itemNumber?: string;
-      txType?: "IN" | "OUT";
-      qty?: number;
-      memo?: string | null;
-      createdAt?: string | null;
-      isBGrade?: boolean;
-      reclassifyToBGrade?: boolean;
-    };
-
-    const partId = body.partId?.trim();
-    const txType = body.txType;
-    const qty = Number(body.qty);
-    const memo = body.memo?.trim() || null;
-    const createdAt = body.createdAt?.trim() || null;
-    const isBGrade = parseBooleanFlag(body.isBGrade);
-    const reclassifyToBGrade = parseBooleanFlag(body.reclassifyToBGrade);
-
-    if (!partId || (txType !== "IN" && txType !== "OUT") || !Number.isFinite(qty) || qty <= 0) {
-      return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+export async function POST(req: NextRequest) {
+  const token = bearer(req);
+  if (!token) return error("다시 로그인해 주세요.", 401);
+  try {
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body.requestId !== "string" || !uuid.test(body.requestId) ||
+        typeof body.partId !== "string" || !uuid.test(body.partId) ||
+        !["IN", "OUT"].includes(body.txType) || typeof body.qty !== "number" ||
+        !Number.isFinite(body.qty) || body.qty <= 0 || body.qty >= 1e10 ||
+        (body.workDate !== null && (typeof body.workDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(body.workDate))) ||
+        typeof body.isBGrade !== "boolean" || typeof body.reclassifyToBGrade !== "boolean" ||
+        (body.memo !== null && typeof body.memo !== "string")) {
+      return error("작업 정보가 올바르지 않습니다. 화면을 새로고침하고 입력값을 확인해 주세요.", 400);
     }
-
-    const callRpc = async (txTypeValue: "IN" | "OUT", bGrade: boolean, memoValue: string | null) => {
-      const init = {
-        method: "POST",
-        body: JSON.stringify({
-          p_part_id: partId,
-          p_tx_type: txTypeValue,
-          p_qty: qty,
-          p_memo: memoValue,
-          p_created_at: createdAt,
-          p_is_b_grade: bGrade,
-        }),
-      };
-
-      const res = bearerToken
-        ? await supabaseRestAsUser("/rpc/apply_stock_transaction_by_part", bearerToken, init)
-        : await supabaseRest("/rpc/apply_stock_transaction_by_part", init);
-      const text = await res.text();
-      return { res, text };
-    };
-
-    if (txType === "OUT" && !isBGrade && reclassifyToBGrade) {
-      const usageResult = await callRpc("OUT", false, memo);
-      if (!usageResult.res.ok) {
-        return NextResponse.json(
-          { error: stockTransactionErrorMessage(usageResult.text) },
-          { status: usageResult.res.status },
-        );
-      }
-
-      const inboundMemo = memo ? `${memo} / B급 분류 자동 입고` : "B급 분류 자동 입고";
-      const bGradeInboundResult = await callRpc("IN", true, inboundMemo);
-      if (!bGradeInboundResult.res.ok) {
-        await callRpc("IN", false, "B급 분류 실패로 인한 자동 복구");
-        return NextResponse.json(
-          { error: "B급 자동 입고 처리에 실패했습니다. 일반 사용 처리도 자동 복구했습니다." },
-          { status: bGradeInboundResult.res.status },
-        );
-      }
-
-      return NextResponse.json({ ok: true, reclassifiedToBGrade: true });
+    const res = await supabaseRestAsUser("/rpc/save_stock_operation", token, {
+      method: "POST",
+      body: JSON.stringify({
+        p_request_id: body.requestId, p_part_id: body.partId,
+        p_tx_type: body.txType, p_qty: body.qty, p_memo: body.memo,
+        p_work_date: body.workDate, p_is_b_grade: body.isBGrade, p_reclassify: body.reclassifyToBGrade,
+      }),
+    });
+    const data = JSON.parse(await res.text());
+    if (res.ok && data?.ok === true) return NextResponse.json(data);
+    if (res.status === 401 || res.status === 403) return error("저장 권한을 확인하고 다시 로그인해 주세요.", res.status);
+    if (data?.message === "Stock request conflict") return error("저장 요청이 기존 작업과 충돌합니다. 처리 상태를 확인해 주세요.", 409);
+    if (data?.message === "Insufficient stock: B_GRADE") return error("B급 재고가 부족합니다. 현재 재고를 확인해 주세요.", 422);
+    if (data?.message === "Insufficient stock: NORMAL") return error("정상품 재고가 부족합니다. 현재 재고를 확인해 주세요.", 422);
+    if (data?.message === "Part not found") return error("해당 품목을 찾을 수 없습니다.", 404);
+    if (data?.code === "PGRST202") return error("저장 기능 업데이트가 필요합니다. 관리자에게 문의해 주세요.", 424);
+    if (data?.code === "22023" || data?.code === "22008" || data?.code === "22007" || data?.code === "22003") {
+      return error("수량 또는 작업일자를 확인해 주세요.", 422);
     }
-
-    const result = await callRpc(txType, isBGrade, memo);
-    if (!result.res.ok) {
-      return NextResponse.json({ error: stockTransactionErrorMessage(result.text) }, { status: result.res.status });
-    }
-
-    return NextResponse.json({ ok: true });
-  } catch (error) {
-    return NextResponse.json(
-      {
-        error: error instanceof Error ? `${error.name}: ${error.message}` : "Unknown error",
-      },
-      { status: 500 },
-    );
+    return error("저장 여부를 확인할 수 없습니다.", 503);
+  } catch {
+    return error("저장 여부를 확인할 수 없습니다.", 503);
   }
 }

@@ -6,9 +6,10 @@ export type ReleaseNote = {
 };
 
 export const RELEASE_NOTES_FORCE_OPEN_KEY = "inventory_release_notes_force_open_version";
-export const APP_VERSION = "v2.1.6";
+export const APP_VERSION = "v2.2.0";
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  { version: "v2.2.0", date: "2026-12-04", summary: "재고 저장과 교대 근무일을 개선했습니다.", items: ["등급별 재고 검증, B급 재분류 및 중복 요청 검증을 서버에서 처리합니다.", "기본 작업일은 KST 오전 07시 기준으로 적용됩니다."] },
   {
     version: "v2.1.6",
     date: "2026-12-04",

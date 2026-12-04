@@ -40,6 +40,7 @@ try {
     updated_at: "2026-12-04T00:00:00Z", created_at: "2026-12-04T00:00:00Z",
   }));
   let stockPosts = 0;
+  const stockPayloads = [];
   let viewerRole = "admin";
   let inventoryReads = 0;
   let staleNextRead = false;
@@ -58,11 +59,12 @@ try {
     const target = new URL(request.url);
     if (target.origin === url && target.pathname === "/api/stock" && request.method === "POST") {
       stockPosts += 1;
+      stockPayloads.push(JSON.parse(request.postData));
       await sleep(250);
       await send("Fetch.fulfillRequest", {
         requestId, responseCode: 200,
         responseHeaders: [{ name: "Content-Type", value: "application/json" }],
-        body: Buffer.from(JSON.stringify(stockPosts === 1 ? { ok: true } : {})).toString("base64"),
+        body: Buffer.from(JSON.stringify(stockPosts !== 2 ? { ok: true, workDate: "2026-12-01" } : {})).toString("base64"),
       });
       return;
     }
@@ -97,7 +99,8 @@ try {
           parts: parts[0], created_at: "2026-12-04T00:00:00Z", memo: "테스트 메모".repeat(30) }],
         total: 101, recentDates: { lastIn: "2026-12-04T00:00:00Z" },
       },
-      "/api/app-version": { version: "v2.1.6" },
+      "/api/app-version": { version: "v2.2.0" },
+      "/api/stock": { result: null },
     })[target.pathname] || { data: [] };
     await send("Fetch.fulfillRequest", {
       requestId, responseCode: request.method === "GET" ? 200 : 405,
@@ -248,7 +251,7 @@ try {
   await evaluate(`(() => {
     const RealDate = Date;
     window.Date = class extends RealDate {
-      constructor(...args) { super(...(args.length ? args : ["2026-12-04T15:01:00Z"])); }
+      constructor(...args) { super(...(args.length ? args : ["2026-12-04T22:01:00Z"])); }
     };
     [...${basket}.querySelectorAll("button")].find(button => button.textContent.trim() === "전체 입고처리").click();
     window.Date = RealDate;
@@ -266,7 +269,7 @@ try {
   await evaluate('[...document.querySelectorAll("button")].filter(button => button.textContent.trim() === "선택")[2].click()');
   await clickButton(basket, "전체 입고처리");
   assert.equal(await evaluate(`${save}.textContent.includes("2026-12-01")`), true);
-  console.log("KST midnight default and manually selected work date verified");
+  console.log("KST work-date cutoff preview and manually selected work date verified");
   await evaluate(`(() => {
     const button = [...${save}.querySelectorAll("button")].find(button => button.textContent.trim() === "전체 입고처리");
     button.click();
@@ -299,8 +302,8 @@ try {
   console.log("Mixed partial batch, cancel, reload and confirmed review release passed");
   viewerRole = "user";
   await evaluate(`(() => {
-    localStorage.setItem("inventory-review:1", "pending");
-    localStorage.setItem("inventory-review:2", "pending");
+    localStorage.setItem("inventory-review-v2:mock-user:1", "pending");
+    localStorage.setItem("inventory-review-v2:mock-user:2", "pending");
   })()`);
   await send("Page.reload");
   await until(() => evaluate(`[...${basket}.querySelectorAll("button")].filter(button => button.textContent === "확인 후 제한 해제").length === 2`));
@@ -314,6 +317,25 @@ try {
   assert.equal(await evaluate(`[...${history}.querySelectorAll("button")].some(button => ["수정", "삭제"].includes(button.textContent.trim()))`), false);
   assert.equal(stockPosts, 2);
   console.log("Two persisted reviews remain independent; mocked worker sees no admin history actions");
+  await clickButton(history, "닫기");
+  const original = stockPayloads[1];
+  await evaluate(`localStorage.removeItem("inventory-review-v2:mock-user:1");
+    localStorage.setItem("inventory-review-v2:mock-user:2", ${JSON.stringify(JSON.stringify({
+    requestId: original.requestId,
+    itemId: "original-row",
+    payload: { ...original, memo: original.memo ?? "" },
+  }))})`);
+  await send("Page.reload");
+  await until(() => evaluate(`${basket}?.textContent.includes("저장 여부 확인이 필요한 이전 작업")`));
+  await evaluate('window.confirm = () => true');
+  await clickButton(basket, "같은 요청 다시 보내기");
+  await until(async () => stockPosts >= 3).catch(async (error) => {
+    throw new Error(`Retry POST count ${stockPosts}; UI alerts: ${await evaluate('[...document.querySelectorAll("[role=alert], .panel")].map(el => el.textContent).filter(t => t.includes("Error:")).join(" ")')}`, { cause: error });
+  });
+  assert.equal(stockPosts, 3);
+  assert.deepEqual(stockPayloads[2], original);
+  assert.notEqual(stockPayloads[0].requestId, original.requestId);
+  console.log("Retry reuses the exact stored request ID and work-date payload");
   socket.close();
 } finally {
   if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {

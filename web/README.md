@@ -50,3 +50,32 @@ any writes, then inject failures at the gateway before dispatch, after commit,
 and between reclassification calls. Compare each response to fixture stock and
 transaction rows. Never point a fault-injection run at a deployed database.
 
+# Stock operation cutover
+
+1. Back up the production database and verify restore in an isolated environment.
+   Run `supabase/audit_stock_grades.sql` read-only. Review negative grades separately
+   from legacy opening stock differences. Do not overwrite either automatically.
+2. Confirm the deployed function signature and grants against `schema.sql` and
+   `auth_roles.sql`. In staging, apply `supabase/stock_atomic_v2.sql` after both files.
+   Run the isolated tests and verify actual Auth, PostgREST, and account policies.
+3. Drain stock writes during cutover. Apply the migration first, then deploy the
+   matching app and require clients to reload. The prior RPC is kept for internal
+   execution but its public grants are removed. Old clients and new clients
+   pointed at an unmigrated DB fail closed. Do not regrant the legacy write route.
+4. Verify worker and admin writes, anonymous denial, grade shortages, replay and
+   ownership, date cutoff, and a forced ledger failure in staging before opening writes.
+5. On rollback, pause writes and preserve stock, ledger, and request records.
+   Roll back presentation independently or deploy a compatible forward fix.
+   Do not restore an old snapshot over committed post-cutover transactions.
+
+The browser keeps known in-flight request IDs per account and origin. Old
+`inventory-review:` entries remain in storage with unknown ownership. Have an
+administrator reconcile these separately before allowing affected legacy work
+to be repeated. A missing server result is inconclusive while a request may
+still be running. A different request UUID is a different operation.
+
+The transaction-history edit and delete paths still use the legacy multi-step
+admin workflow. Avoid concurrent ledger corrections and stock work during
+cutover validation. A separate atomic correction flow is needed to make those
+admin actions safe under concurrent stock changes.
+

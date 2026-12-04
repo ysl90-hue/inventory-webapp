@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import type { Session } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import { VersionHistory } from "@/components/version-history";
+import { formatWorkDate } from "@/lib/work-date";
 import { AppDialog } from "@/components/app-dialog";
 import { APP_VERSION, RELEASE_NOTES_FORCE_OPEN_KEY } from "@/lib/app-version";
 import { canUseCurrentSession, clearCurrentSessionMarker, getShouldKeepLogin } from "@/lib/auth-session";
@@ -90,17 +91,18 @@ type TxBasketItem = {
 };
 
 type StockSubmitPayload = {
-  part: Part;
+  partId: string;
   txType: "IN" | "OUT";
   qty: number;
   memo: string;
-  createdAt: string;
+  workDate: string | null;
+  requestId: string;
   isBGrade: boolean;
   reclassifyToBGrade: boolean;
 };
 
 type StockSubmitResponse =
-  | { ok: true; reclassifiedToBGrade: boolean }
+  | { ok: true; reclassifiedToBGrade: boolean; workDate: string }
   | { ok: false; error: string; uncertain?: boolean };
 
 type TxBasketResultItem = {
@@ -512,7 +514,7 @@ export default function ManagementPage() {
   const [txBasketItems, setTxBasketItems] = useState<TxBasketItem[]>([]);
   const [txBasketWorkType, setTxBasketWorkType] = useState<"IN" | "OUT">("OUT");
   const [txBasketWorkTypeConfirm, setTxBasketWorkTypeConfirm] = useState<"IN" | "OUT" | null>(null);
-  const [basketToday, setBasketToday] = useState(formatKstDateInput);
+  const [basketToday, setBasketToday] = useState(formatWorkDate);
   const [selectedBasketDate, setSelectedBasketDate] = useState<string | null>(null);
   const txBasketDate = selectedBasketDate ?? basketToday;
   const [uncertainBasketParts, setUncertainBasketParts] = useState<Set<string>>(() => new Set());
@@ -1540,7 +1542,7 @@ export default function ManagementPage() {
       }));
   }, [filteredParts, searchGroupBy]);
   const todayHistory = useMemo(() => {
-    const today = formatKstDateInput();
+    const today = formatWorkDate();
     return txHistorySummary.filter((tx) => formatKstDateInput(tx.created_at) === today);
   }, [txHistorySummary]);
   useEffect(() => {
@@ -1669,18 +1671,6 @@ export default function ManagementPage() {
     return item || common;
   }
 
-  function formatStockSubmitError(errorMessage: string | undefined, part: Part, isBGrade: boolean, qty: number) {
-    if (errorMessage === "Part not found") {
-      return "품종등록이 필요합니다. 검색 또는 품종등록 화면에서 먼저 등록해 주세요.";
-    }
-    if (errorMessage?.includes("Insufficient stock")) {
-      return isBGrade
-        ? `B급 재고가 부족합니다. 현재 B급 재고 ${part.b_grade_stock ?? 0} / 요청 ${qty}`
-        : `일반 재고가 부족합니다. 현재 일반 재고 ${part.normal_stock ?? part.current_stock ?? 0} / 요청 ${qty}`;
-    }
-    return errorMessage || "입고/사용처리에 실패했습니다.";
-  }
-
   async function saveStockTransaction(payload: StockSubmitPayload): Promise<StockSubmitResponse> {
     const uncertain = "저장 여부를 확인할 수 없습니다. 다시 처리하기 전에 입고/사용 이력과 재고를 확인해 주세요.";
     try {
@@ -1691,31 +1681,28 @@ export default function ManagementPage() {
           ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
         },
         body: JSON.stringify({
-          partId: payload.part.id,
+          partId: payload.partId,
           txType: payload.txType,
           qty: payload.qty,
           memo: payload.memo.trim() || null,
-          createdAt: payload.createdAt,
+          workDate: payload.workDate,
+          requestId: payload.requestId,
           isBGrade: payload.isBGrade,
           reclassifyToBGrade: payload.reclassifyToBGrade,
         }),
       });
 
-      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; reclassifiedToBGrade?: boolean };
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; reclassifiedToBGrade?: boolean; workDate?: string };
       if (!res.ok) {
-        const needsReview = res.status >= 500 || Boolean(
-          payload.reclassifyToBGrade && json.error?.startsWith("B급 자동 입고 처리에 실패했습니다."),
-        );
+        const needsReview = res.status >= 500 || res.status === 409;
         return {
           ok: false,
           uncertain: needsReview,
-          error: needsReview
-            ? uncertain
-            : formatStockSubmitError(json.error, payload.part, payload.isBGrade, payload.qty),
+          error: needsReview ? uncertain : json.error || "저장에 실패했습니다.",
         };
       }
-      if (json.ok !== true) return { ok: false, uncertain: true, error: uncertain };
-      return { ok: true, reclassifiedToBGrade: Boolean(json.reclassifiedToBGrade) };
+      if (json.ok !== true || !json.workDate) return { ok: false, uncertain: true, error: uncertain };
+      return { ok: true, reclassifiedToBGrade: Boolean(json.reclassifiedToBGrade), workDate: json.workDate };
     } catch {
       return {
         ok: false,
@@ -1875,10 +1862,13 @@ export default function ManagementPage() {
     setTxBasketItems((prev) => prev.map((item) => (item.id === itemId ? { ...item, reclassifyToBGrade } : item)));
   }
 
+  const reviewPrefix = session ? `inventory-review-v2:${session.user.id}:` : null;
+
   function readStoredReviews() {
     const ids = new Set<string>();
+    if (!reviewPrefix) return ids;
     for (const key of Object.keys(localStorage)) {
-      if (key.startsWith("inventory-review:")) ids.add(key.slice("inventory-review:".length));
+      if (key.startsWith(reviewPrefix)) ids.add(key.slice(reviewPrefix.length));
     }
     return ids;
   }
@@ -1894,11 +1884,49 @@ export default function ManagementPage() {
     syncReviews();
     window.addEventListener("storage", syncReviews);
     return () => window.removeEventListener("storage", syncReviews);
-  }, []);
+  }, [reviewPrefix]);
+
+  async function checkStockRequest(partId: string, retry = false) {
+    if (!reviewPrefix || !session?.access_token || basketSubmittingRef.current) return;
+    const key = `${reviewPrefix}${partId}`;
+    try {
+      const stored = localStorage.getItem(key);
+      const pending = JSON.parse(stored || "null") as { requestId: string; itemId: string; payload?: StockSubmitPayload } | null;
+      if (!pending) return;
+      const response = await fetch(`/api/stock?requestId=${encodeURIComponent(pending.requestId)}`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error();
+      let { result } = await response.json();
+      if (localStorage.getItem(key) !== stored) return;
+      if (result?.ok !== true && retry && pending.payload &&
+          window.confirm("서버에서 완료를 확인하지 못했습니다. 같은 요청 번호와 원래 작업 정보로 다시 확인하시겠습니까?")) {
+        result = await saveStockTransaction(pending.payload);
+        if (!result.ok) {
+          setError(result.error);
+          return;
+        }
+      }
+      if (localStorage.getItem(key) !== stored) return;
+      if (result?.ok !== true || !result.workDate) {
+        setError("서버에서 완료 기록을 아직 확인할 수 없습니다. 재처리 전에 관리자에게 확인해 주세요.");
+        return;
+      }
+      const remaining = txBasketItems.filter((item) => item.id !== pending.itemId);
+      setTxBasketItems(remaining);
+      setSelectedBasketDate(remaining.length > 0 ? result.workDate : null);
+      releaseReview(partId);
+      showSuccessToast("서버에서 작업 완료를 확인했습니다.");
+      await loadData();
+    } catch {
+      setError("저장 상태를 조회하지 못했습니다. 로그인과 연결 상태를 확인해 주세요.");
+    }
+  }
 
   function releaseReview(partId: string) {
     try {
-      localStorage.removeItem(`inventory-review:${partId}`);
+      if (reviewPrefix) localStorage.removeItem(`${reviewPrefix}${partId}`);
     } catch {
       // Browser storage may be disabled.
     }
@@ -1926,6 +1954,7 @@ export default function ManagementPage() {
     if (basketNeedsReview) return;
     setTxBasketItems([]);
     setTxBasketWorkType("OUT");
+    setSelectedBasketDate(null);
     setTxBasketCommonMemo("");
     setTxBasketConfirmOpen(false);
     setTxBasketWorkTypeConfirm(null);
@@ -1933,7 +1962,7 @@ export default function ManagementPage() {
 
   function openTxBasketConfirm() {
     if (basketNeedsReview) return;
-    if (selectedBasketDate === null) setBasketToday(formatKstDateInput());
+    if (selectedBasketDate === null) setBasketToday(formatWorkDate());
     setError(null);
     if (txBasketItems.length === 0) {
       setError("처리할 품목을 작업 바구니에 먼저 담아주세요.");
@@ -1953,7 +1982,7 @@ export default function ManagementPage() {
 
   useEffect(() => {
     if (txBasketConfirmOpen || txBasketSubmitting || selectedBasketDate !== null) return;
-    const update = () => setBasketToday(formatKstDateInput());
+    const update = () => setBasketToday(formatWorkDate());
     update();
     const timer = window.setInterval(update, 30_000);
     return () => window.clearInterval(timer);
@@ -1996,6 +2025,7 @@ export default function ManagementPage() {
     const results: TxBasketResultItem[] = [];
     const successIds = new Set<string>();
     let failed = false;
+    let confirmedDate = selectedBasketDate;
 
     for (let index = 0; index < snapshot.length; index += 1) {
       const item = snapshot[index];
@@ -2015,25 +2045,30 @@ export default function ManagementPage() {
         break;
       }
 
-      const result = await saveStockTransaction({
-        part: item.part,
-        txType: item.txType,
-        qty,
+      const requestId = crypto.randomUUID();
+      const reviewKey = `${reviewPrefix}${item.part.id}`;
+      const payload: StockSubmitPayload = {
+        partId: item.part.id, txType: item.txType, qty,
         memo: buildCombinedMemo(item.memo, txBasketCommonMemo),
-        createdAt: createdAt.toISOString(),
-        isBGrade: item.isBGrade,
+        workDate: confirmedDate, requestId, isBGrade: item.isBGrade,
         reclassifyToBGrade: item.reclassifyToBGrade,
-      });
+      };
+      try {
+        if (!reviewPrefix || localStorage.getItem(reviewKey)) throw new Error();
+        localStorage.setItem(reviewKey, JSON.stringify({ requestId, itemId: item.id, payload }));
+      } catch {
+        results.push({ item, status: "failed", message: "요청 정보를 보관할 수 없습니다. 브라우저 저장소와 확인 필요 작업을 확인해 주세요." });
+        for (const skipped of snapshot.slice(index + 1)) results.push({ item: skipped, status: "skipped", message: "앞 품목 실패로 미처리" });
+        failed = true;
+        break;
+      }
+      const result = await saveStockTransaction(payload);
 
+      if (result.ok || !result.uncertain) releaseReview(item.part.id);
       if (!result.ok) {
         results.push({ item, status: result.uncertain ? "uncertain" : "failed", message: result.error });
         if (result.uncertain) {
           setUncertainBasketParts((prev) => new Set(prev).add(item.part.id));
-          try {
-            localStorage.setItem(`inventory-review:${item.part.id}`, "pending");
-          } catch {
-            // The current screen still blocks resubmission.
-          }
         }
         for (const skipped of snapshot.slice(index + 1)) {
           results.push({ item: skipped, status: "skipped", message: "앞 품목 실패로 미처리" });
@@ -2042,6 +2077,7 @@ export default function ManagementPage() {
         break;
       }
 
+      confirmedDate = result.workDate;
       successIds.add(item.id);
       results.push({
         item,
@@ -2051,6 +2087,7 @@ export default function ManagementPage() {
     }
 
     setTxBasketItems((prev) => prev.filter((item) => !successIds.has(item.id)));
+    setSelectedBasketDate(failed ? confirmedDate : null);
     if (!failed) {
       setTxBasketCommonMemo("");
       setTxBasketWorkType("OUT");
@@ -2106,7 +2143,7 @@ export default function ManagementPage() {
 
   function applyTxHistoryPeriod(period: TxHistoryPeriod) {
     const today = new Date();
-    const end = formatKstDateInput(today);
+    const end = formatWorkDate(today);
     let start = "";
 
     if (period === "TODAY") {
@@ -2114,15 +2151,15 @@ export default function ManagementPage() {
     } else if (period === "7D") {
       const date = new Date(today);
       date.setDate(date.getDate() - 6);
-      start = formatKstDateInput(date);
+      start = formatWorkDate(date);
     } else if (period === "30D") {
       const date = new Date(today);
       date.setDate(date.getDate() - 29);
-      start = formatKstDateInput(date);
+      start = formatWorkDate(date);
     } else if (period === "3M") {
       const date = new Date(today);
       date.setMonth(date.getMonth() - 3);
-      start = formatKstDateInput(date);
+      start = formatWorkDate(date);
     }
 
     setTxHistoryPeriod(period);
@@ -3105,7 +3142,9 @@ export default function ManagementPage() {
                   const part = parts.find((entry) => entry.id === id);
                   return (
                     <div key={id} className="actions">
-                      <span>{part ? `${part.item_number} / ${part.designation}` : id}</span>
+                      <span>{part ? `${part.item_number} / ${part.designation}` : "목록에서 찾을 수 없는 품목"}</span>
+                      <button className="btn secondary" type="button" onClick={() => void checkStockRequest(id)}>서버 처리 확인</button>
+                      <button className="btn secondary" type="button" onClick={() => void checkStockRequest(id, true)}>같은 요청 다시 보내기</button>
                       <button className="btn secondary" type="button" onClick={() => {
                         if (window.confirm("담당자와 처리 기록을 확인했습니까? 제한 해제는 저장 성공이나 실패를 확정하지 않습니다.")) releaseReview(id);
                       }}>확인 후 제한 해제</button>
@@ -3142,15 +3181,17 @@ export default function ManagementPage() {
                 </div>
               </div>
               <div className="formRow">
-                <label className="label" htmlFor="basket-work-date">작업 날짜</label>
+                <label className="label" htmlFor="basket-work-date">작업일자 · {selectedBasketDate === null ? "자동" : "지정"}</label>
                 <input
                   id="basket-work-date"
                   className="input"
                   type="date"
                   value={txBasketDate}
-                  onChange={(e) => setSelectedBasketDate(e.target.value)}
-                  disabled={txBasketSubmitting}
+                  onChange={(e) => setSelectedBasketDate(e.target.value || null)}
+                  disabled={txBasketSubmitting || basketNeedsReview}
                 />
+                <span className="meta">근무일 기준 07:00 ~ 익일 07:00 (KST)</span>
+                {selectedBasketDate !== null && <button className="btn secondary small" type="button" disabled={txBasketSubmitting || basketNeedsReview} onClick={() => setSelectedBasketDate(null)}>자동 적용</button>}
               </div>
               <div className="formRow">
                 <label className="label">공통 메모</label>
@@ -3173,7 +3214,7 @@ export default function ManagementPage() {
                     const needsReview = uncertainBasketParts.has(item.part.id);
                     return (
                     <div key={item.id} className="txBasketItem">
-                      {needsReview ? <div className="fieldHint pending">저장 여부 확인 필요 · 처리 기록을 확인한 후 바구니에서 제외해 주세요.</div> : null}
+                      {needsReview ? <div className="fieldHint pending">저장 여부 확인 필요 · 서버 처리 확인을 먼저 해주세요. <button className="btn secondary small" type="button" onClick={() => void checkStockRequest(item.part.id)}>서버 처리 확인</button> <button className="btn secondary small" type="button" onClick={() => void checkStockRequest(item.part.id, true)}>같은 요청 다시 보내기</button></div> : null}
                       <div className="txBasketItemHead">
                         <div>
                           <strong>{item.part.designation}</strong>
