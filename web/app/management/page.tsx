@@ -1479,6 +1479,9 @@ export default function ManagementPage() {
     return sum + (Number.isFinite(qty) ? qty : 0);
   }, 0);
   const basketNeedsReview = uncertainBasketParts.size > 0;
+  const detachedReviews = [...uncertainBasketParts].filter(
+    (id) => !txBasketItems.some((item) => item.part.id === id),
+  );
   const txBasketHasInvalidQty = txBasketItems.some((item) => {
     const qty = Number(item.qty);
     return !Number.isFinite(qty) || qty < 1;
@@ -1872,17 +1875,47 @@ export default function ManagementPage() {
     setTxBasketItems((prev) => prev.map((item) => (item.id === itemId ? { ...item, reclassifyToBGrade } : item)));
   }
 
+  function readStoredReviews() {
+    const ids = new Set<string>();
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith("inventory-review:")) ids.add(key.slice("inventory-review:".length));
+    }
+    return ids;
+  }
+
+  useEffect(() => {
+    function syncReviews() {
+      try {
+        setUncertainBasketParts(readStoredReviews());
+      } catch {
+        // Keep the current screen's review state.
+      }
+    }
+    syncReviews();
+    window.addEventListener("storage", syncReviews);
+    return () => window.removeEventListener("storage", syncReviews);
+  }, []);
+
+  function releaseReview(partId: string) {
+    try {
+      localStorage.removeItem(`inventory-review:${partId}`);
+    } catch {
+      // Browser storage may be disabled.
+    }
+    setUncertainBasketParts((prev) => {
+      const next = new Set(prev);
+      next.delete(partId);
+      return next;
+    });
+  }
+
   function removeBasketItem(itemId: string) {
     const item = txBasketItems.find((entry) => entry.id === itemId);
     if (item && uncertainBasketParts.has(item.part.id)) {
       if (!window.confirm("이 요청의 저장 여부는 확정되지 않았습니다. 담당자와 처리 기록을 확인했으며 이 품목을 바구니에서 제외하시겠습니까?")) return;
       setTxBasketItems((prev) => prev.filter((entry) => entry.id !== itemId));
       if (!txBasketItems.some((entry) => entry.id !== itemId && entry.part.id === item.part.id)) {
-        setUncertainBasketParts((prev) => {
-          const next = new Set(prev);
-          next.delete(item.part.id);
-          return next;
-        });
+        releaseReview(item.part.id);
       }
       return;
     }
@@ -1945,6 +1978,16 @@ export default function ManagementPage() {
 
   async function submitTxBasket() {
     if (txBasketItems.length === 0 || basketSubmittingRef.current || basketNeedsReview) return;
+    try {
+      const reviews = readStoredReviews();
+      if (reviews.size > 0) {
+        setUncertainBasketParts(reviews);
+        setTxBasketConfirmOpen(false);
+        return;
+      }
+    } catch {
+      // The current screen's review restriction still applies.
+    }
     basketSubmittingRef.current = true;
     setError(null);
     setTxBasketSubmitting(true);
@@ -1984,7 +2027,14 @@ export default function ManagementPage() {
 
       if (!result.ok) {
         results.push({ item, status: result.uncertain ? "uncertain" : "failed", message: result.error });
-        if (result.uncertain) setUncertainBasketParts((prev) => new Set(prev).add(item.part.id));
+        if (result.uncertain) {
+          setUncertainBasketParts((prev) => new Set(prev).add(item.part.id));
+          try {
+            localStorage.setItem(`inventory-review:${item.part.id}`, "pending");
+          } catch {
+            // The current screen still blocks resubmission.
+          }
+        }
         for (const skipped of snapshot.slice(index + 1)) {
           results.push({ item: skipped, status: "skipped", message: "앞 품목 실패로 미처리" });
         }
@@ -3048,6 +3098,22 @@ export default function ManagementPage() {
             </div>
             <div className="inventoryActionColumn">
           <section id="work-basket" tabIndex={-1} className="panel txBasketPanel" style={{ marginBottom: 16 }}>
+            {detachedReviews.length > 0 ? (
+              <div className="fieldHint pending">
+                <strong>저장 여부 확인이 필요한 이전 작업</strong>
+                {detachedReviews.map((id) => {
+                  const part = parts.find((entry) => entry.id === id);
+                  return (
+                    <div key={id} className="actions">
+                      <span>{part ? `${part.item_number} / ${part.designation}` : id}</span>
+                      <button className="btn secondary" type="button" onClick={() => {
+                        if (window.confirm("담당자와 처리 기록을 확인했습니까? 제한 해제는 저장 성공이나 실패를 확정하지 않습니다.")) releaseReview(id);
+                      }}>확인 후 제한 해제</button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
             <div className="adminHeaderRow">
               <div>
                 <h2 style={{ margin: 0 }}>입출고 작업 바구니</h2>

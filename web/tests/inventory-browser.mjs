@@ -95,7 +95,7 @@ try {
           parts: parts[0], created_at: "2026-12-04T00:00:00Z", memo: "테스트 메모".repeat(30) }],
         total: 101, recentDates: { lastIn: "2026-12-04T00:00:00Z" },
       },
-      "/api/app-version": { version: "v2.1.5" },
+      "/api/app-version": { version: "v2.1.6" },
     })[target.pathname] || { data: [] };
     await send("Fetch.fulfillRequest", {
       requestId, responseCode: request.method === "GET" ? 200 : 405,
@@ -258,6 +258,7 @@ try {
     input.dispatchEvent(new Event("change", { bubbles: true }));
   })()`);
   await evaluate('[...document.querySelectorAll("button")].filter(button => button.textContent.trim() === "선택")[1].click()');
+  await evaluate('[...document.querySelectorAll("button")].filter(button => button.textContent.trim() === "선택")[2].click()');
   await clickButton(basket, "전체 입고처리");
   assert.equal(await evaluate(`${save}.textContent.includes("2026-12-01")`), true);
   console.log("KST midnight default and manually selected work date verified");
@@ -269,7 +270,8 @@ try {
   const result = dialog("작업 바구니 처리 결과");
   await until(() => evaluate(`${result}?.textContent.includes("저장 여부를 확인할 수 없습니다")`));
   assert.equal(stockPosts, 2);
-  assert.equal(await evaluate(`${basket}.querySelectorAll(".quantityInput").length`), 1);
+  assert.equal(await evaluate(`${basket}.querySelectorAll(".quantityInput").length`), 2);
+  assert.equal(await evaluate(`${result}.textContent.includes("미처리")`), true);
   console.log("Double submit → confirmed success + uncertain reply → only unresolved item retained");
   assert.equal(await evaluate(`${result}.textContent.includes("저장 여부 불확실")`), true);
   await clickButton(result, "닫기");
@@ -277,6 +279,19 @@ try {
   assert.equal(await evaluate(`${basket}.textContent.includes("확인 후 제외")`), true);
   assert.equal(stockPosts, 2);
   console.log("Uncertain item blocks a second submission");
+  await evaluate('window.confirm = () => false');
+  await clickButton(basket, "확인 후 제외");
+  assert.equal(await evaluate(`${basket}.querySelectorAll(".quantityInput").length`), 2);
+  await send("Page.reload");
+  await until(() => evaluate(`${basket}?.textContent.includes("저장 여부 확인이 필요한 이전 작업")`));
+  await evaluate('window.confirm = () => false');
+  await clickButton(basket, "확인 후 제한 해제");
+  assert.equal(await evaluate(`${basket}.textContent.includes("저장 여부 확인이 필요한 이전 작업")`), true);
+  await evaluate('window.confirm = () => true');
+  await clickButton(basket, "확인 후 제한 해제");
+  await until(() => evaluate(`!${basket}.textContent.includes("저장 여부 확인이 필요한 이전 작업")`));
+  assert.equal(stockPosts, 2);
+  console.log("Mixed partial batch, cancel, reload and confirmed review release passed");
   socket.close();
 } finally {
   if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {

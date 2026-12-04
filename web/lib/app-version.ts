@@ -6,9 +6,15 @@ export type ReleaseNote = {
 };
 
 export const RELEASE_NOTES_FORCE_OPEN_KEY = "inventory_release_notes_force_open_version";
-export const APP_VERSION = "v2.1.5";
+export const APP_VERSION = "v2.1.6";
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  {
+    version: "v2.1.6",
+    date: "2026-12-04",
+    summary: "저장 확인이 필요한 작업의 재처리 제한을 유지합니다.",
+    items: ["같은 브라우저에서 화면을 다시 열어도 저장 여부 확인이 필요한 품목을 볼 수 있습니다."],
+  },
   {
     version: "v2.1.5",
     date: "2026-12-04",
