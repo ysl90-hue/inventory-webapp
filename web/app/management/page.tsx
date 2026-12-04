@@ -101,11 +101,11 @@ type StockSubmitPayload = {
 
 type StockSubmitResponse =
   | { ok: true; reclassifiedToBGrade: boolean }
-  | { ok: false; error: string };
+  | { ok: false; error: string; uncertain?: boolean };
 
 type TxBasketResultItem = {
   item: TxBasketItem;
-  status: "success" | "failed" | "skipped";
+  status: "success" | "failed" | "skipped" | "uncertain";
   message: string;
 };
 
@@ -512,7 +512,10 @@ export default function ManagementPage() {
   const [txBasketItems, setTxBasketItems] = useState<TxBasketItem[]>([]);
   const [txBasketWorkType, setTxBasketWorkType] = useState<"IN" | "OUT">("OUT");
   const [txBasketWorkTypeConfirm, setTxBasketWorkTypeConfirm] = useState<"IN" | "OUT" | null>(null);
-  const [txBasketDate, setTxBasketDate] = useState(formatDateInput);
+  const [basketToday, setBasketToday] = useState(formatKstDateInput);
+  const [selectedBasketDate, setSelectedBasketDate] = useState<string | null>(null);
+  const txBasketDate = selectedBasketDate ?? basketToday;
+  const [uncertainBasketParts, setUncertainBasketParts] = useState<Set<string>>(() => new Set());
   const [txBasketCommonMemo, setTxBasketCommonMemo] = useState("");
   const [txBasketConfirmOpen, setTxBasketConfirmOpen] = useState(false);
   const [txBasketResult, setTxBasketResult] = useState<TxBasketResult | null>(null);
@@ -1475,6 +1478,7 @@ export default function ManagementPage() {
     const qty = Number(item.qty);
     return sum + (Number.isFinite(qty) ? qty : 0);
   }, 0);
+  const basketNeedsReview = uncertainBasketParts.size > 0;
   const txBasketHasInvalidQty = txBasketItems.some((item) => {
     const qty = Number(item.qty);
     return !Number.isFinite(qty) || qty < 1;
@@ -1696,22 +1700,30 @@ export default function ManagementPage() {
 
       const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; reclassifiedToBGrade?: boolean };
       if (!res.ok) {
+        const needsReview = res.status >= 500 || Boolean(
+          payload.reclassifyToBGrade && json.error?.startsWith("B급 자동 입고 처리에 실패했습니다."),
+        );
         return {
           ok: false,
-          error: res.status >= 500 ? uncertain : formatStockSubmitError(json.error, payload.part, payload.isBGrade, payload.qty),
+          uncertain: needsReview,
+          error: needsReview
+            ? uncertain
+            : formatStockSubmitError(json.error, payload.part, payload.isBGrade, payload.qty),
         };
       }
-      if (json.ok !== true) return { ok: false, error: uncertain };
+      if (json.ok !== true) return { ok: false, uncertain: true, error: uncertain };
       return { ok: true, reclassifiedToBGrade: Boolean(json.reclassifiedToBGrade) };
     } catch {
       return {
         ok: false,
+        uncertain: true,
         error: uncertain,
       };
     }
   }
 
   function handleBasketWorkTypeChange(nextType: "IN" | "OUT") {
+    if (basketNeedsReview) return;
     setError(null);
     if (nextType === txBasketType) return;
     if (txBasketItems.length > 0) {
@@ -1738,6 +1750,10 @@ export default function ManagementPage() {
   function addPartToBasket(part: Part, isBGrade = false, nextType: "IN" | "OUT" = txBasketType) {
     if (basketSubmittingRef.current) return;
     setError(null);
+    if (uncertainBasketParts.has(part.id)) {
+      setError("저장 여부 확인이 필요한 품목입니다. 작업 바구니에서 확인해 주세요.");
+      return;
+    }
     if (txBasketItems.length > 0 && nextType !== txBasketType) {
       setError("현재 작업 품목을 비운 후 작업 유형을 변경할 수 있습니다.");
       return;
@@ -1857,10 +1873,24 @@ export default function ManagementPage() {
   }
 
   function removeBasketItem(itemId: string) {
-    setTxBasketItems((prev) => prev.filter((item) => item.id !== itemId));
+    const item = txBasketItems.find((entry) => entry.id === itemId);
+    if (item && uncertainBasketParts.has(item.part.id)) {
+      if (!window.confirm("이 요청의 저장 여부는 확정되지 않았습니다. 담당자와 처리 기록을 확인했으며 이 품목을 바구니에서 제외하시겠습니까?")) return;
+      setTxBasketItems((prev) => prev.filter((entry) => entry.id !== itemId));
+      if (!txBasketItems.some((entry) => entry.id !== itemId && entry.part.id === item.part.id)) {
+        setUncertainBasketParts((prev) => {
+          const next = new Set(prev);
+          next.delete(item.part.id);
+          return next;
+        });
+      }
+      return;
+    }
+    setTxBasketItems((prev) => prev.filter((entry) => entry.id !== itemId));
   }
 
   function clearTxBasket() {
+    if (basketNeedsReview) return;
     setTxBasketItems([]);
     setTxBasketWorkType("OUT");
     setTxBasketCommonMemo("");
@@ -1869,6 +1899,8 @@ export default function ManagementPage() {
   }
 
   function openTxBasketConfirm() {
+    if (basketNeedsReview) return;
+    if (selectedBasketDate === null) setBasketToday(formatKstDateInput());
     setError(null);
     if (txBasketItems.length === 0) {
       setError("처리할 품목을 작업 바구니에 먼저 담아주세요.");
@@ -1885,6 +1917,14 @@ export default function ManagementPage() {
     }
     setTxBasketConfirmOpen(true);
   }
+
+  useEffect(() => {
+    if (txBasketConfirmOpen || txBasketSubmitting || selectedBasketDate !== null) return;
+    const update = () => setBasketToday(formatKstDateInput());
+    update();
+    const timer = window.setInterval(update, 30_000);
+    return () => window.clearInterval(timer);
+  }, [selectedBasketDate, txBasketConfirmOpen, txBasketSubmitting]);
 
   function saveGlobalMinimumStock() {
     try {
@@ -1904,7 +1944,7 @@ export default function ManagementPage() {
   }
 
   async function submitTxBasket() {
-    if (txBasketItems.length === 0 || basketSubmittingRef.current) return;
+    if (txBasketItems.length === 0 || basketSubmittingRef.current || basketNeedsReview) return;
     basketSubmittingRef.current = true;
     setError(null);
     setTxBasketSubmitting(true);
@@ -1943,7 +1983,8 @@ export default function ManagementPage() {
       });
 
       if (!result.ok) {
-        results.push({ item, status: "failed", message: result.error });
+        results.push({ item, status: result.uncertain ? "uncertain" : "failed", message: result.error });
+        if (result.uncertain) setUncertainBasketParts((prev) => new Set(prev).add(item.part.id));
         for (const skipped of snapshot.slice(index + 1)) {
           results.push({ item: skipped, status: "skipped", message: "앞 품목 실패로 미처리" });
         }
@@ -2855,6 +2896,9 @@ export default function ManagementPage() {
               <h2 style={{ margin: 0 }}>검색 결과</h2>
               <div className="meta">{filteredParts.length}건</div>
             </div>
+            {isMobileLayout && txBasketItems.length > 0 ? (
+              <a className="btn secondary basketJump" href="#work-basket">작업 바구니 · {txBasketItems.length}품목</a>
+            ) : null}
             <div className="badgeRow searchLegendRow">
               <span className="softBadge warn">부족 재고는 빨간 강조로 표시됩니다.</span>
               <span className="softBadge">선택 버튼으로 작업 바구니 추가</span>
@@ -3003,7 +3047,7 @@ export default function ManagementPage() {
           </section>
             </div>
             <div className="inventoryActionColumn">
-          <section className="panel txBasketPanel" style={{ marginBottom: 16 }}>
+          <section id="work-basket" tabIndex={-1} className="panel txBasketPanel" style={{ marginBottom: 16 }}>
             <div className="adminHeaderRow">
               <div>
                 <h2 style={{ margin: 0 }}>입출고 작업 바구니</h2>
@@ -3014,7 +3058,7 @@ export default function ManagementPage() {
                 </div>
               </div>
               <div className="actions">
-                <button className="btn secondary small" type="button" onClick={clearTxBasket} disabled={txBasketItems.length === 0 || txBasketSubmitting}>
+                <button className="btn secondary small" type="button" onClick={clearTxBasket} disabled={txBasketItems.length === 0 || txBasketSubmitting || basketNeedsReview}>
                   전체 비우기
                 </button>
               </div>
@@ -3024,20 +3068,21 @@ export default function ManagementPage() {
               <div className="formRow">
                 <label className="label">작업 유형</label>
                 <div className={`modeToggle ${txBasketType === "OUT" ? "out" : "in"}`}>
-                  <button className={`modeToggleButton ${txBasketType === "IN" ? "active" : ""}`} type="button" aria-pressed={txBasketType === "IN"} onClick={() => handleBasketWorkTypeChange("IN")} disabled={txBasketSubmitting}>입고{txBasketType === "IN" ? " · 선택됨" : ""}</button>
-                  <button className={`modeToggleButton ${txBasketType === "OUT" ? "active out" : ""}`} type="button" aria-pressed={txBasketType === "OUT"} onClick={() => handleBasketWorkTypeChange("OUT")} disabled={txBasketSubmitting}>사용{txBasketType === "OUT" ? " · 선택됨" : ""}</button>
+                  <button className={`modeToggleButton ${txBasketType === "IN" ? "active" : ""}`} type="button" aria-pressed={txBasketType === "IN"} onClick={() => handleBasketWorkTypeChange("IN")} disabled={txBasketSubmitting || basketNeedsReview}>입고{txBasketType === "IN" ? " · 선택됨" : ""}</button>
+                  <button className={`modeToggleButton ${txBasketType === "OUT" ? "active out" : ""}`} type="button" aria-pressed={txBasketType === "OUT"} onClick={() => handleBasketWorkTypeChange("OUT")} disabled={txBasketSubmitting || basketNeedsReview}>사용{txBasketType === "OUT" ? " · 선택됨" : ""}</button>
                 </div>
                 <div className="meta">
                   {txBasketItems.length > 0 ? "작업 유형을 바꾸면 바구니 품목은 유지됩니다." : "작업 유형을 먼저 선택한 뒤 품목을 담아주세요."}
                 </div>
               </div>
               <div className="formRow">
-                <label className="label">작업 날짜</label>
+                <label className="label" htmlFor="basket-work-date">작업 날짜</label>
                 <input
+                  id="basket-work-date"
                   className="input"
                   type="date"
                   value={txBasketDate}
-                  onChange={(e) => setTxBasketDate(e.target.value)}
+                  onChange={(e) => setSelectedBasketDate(e.target.value)}
                   disabled={txBasketSubmitting}
                 />
               </div>
@@ -3059,8 +3104,10 @@ export default function ManagementPage() {
                 <div className="txBasketList">
                   {txBasketItems.map((item) => {
                     const currentPart = parts.find((part) => part.id === item.part.id);
+                    const needsReview = uncertainBasketParts.has(item.part.id);
                     return (
                     <div key={item.id} className="txBasketItem">
+                      {needsReview ? <div className="fieldHint pending">저장 여부 확인 필요 · 처리 기록을 확인한 후 바구니에서 제외해 주세요.</div> : null}
                       <div className="txBasketItemHead">
                         <div>
                           <strong>{item.part.designation}</strong>
@@ -3079,7 +3126,7 @@ export default function ManagementPage() {
                           className={`segmentButton ${!item.isBGrade ? "active" : ""}`}
                           type="button"
                           onClick={() => updateBasketGrade(item.id, false)}
-                          disabled={txBasketSubmitting}
+                          disabled={txBasketSubmitting || needsReview}
                         >
                           정상품
                         </button>
@@ -3087,16 +3134,16 @@ export default function ManagementPage() {
                           className={`segmentButton warn ${item.isBGrade ? "active" : ""}`}
                           type="button"
                           onClick={() => updateBasketGrade(item.id, true)}
-                          disabled={txBasketSubmitting}
+                          disabled={txBasketSubmitting || needsReview}
                         >
                           B급
                         </button>
                       </div>
                       <div className="txBasketControls">
-                        <button className="btn secondary quantityStepButton" type="button" onClick={() => applyBasketQtyStep(item.id, -5)} disabled={txBasketSubmitting}>
+                        <button className="btn secondary quantityStepButton" type="button" onClick={() => applyBasketQtyStep(item.id, -5)} disabled={txBasketSubmitting || needsReview}>
                           -5
                         </button>
-                        <button className="btn secondary quantityStepButton" type="button" onClick={() => applyBasketQtyStep(item.id, -1)} disabled={txBasketSubmitting}>
+                        <button className="btn secondary quantityStepButton" type="button" onClick={() => applyBasketQtyStep(item.id, -1)} disabled={txBasketSubmitting || needsReview}>
                           -1
                         </button>
                         <input
@@ -3107,16 +3154,16 @@ export default function ManagementPage() {
                           step="0.01"
                           value={item.qty}
                           onChange={(e) => updateBasketQty(item.id, e.target.value)}
-                          disabled={txBasketSubmitting}
+                          disabled={txBasketSubmitting || needsReview}
                         />
-                        <button className="btn secondary quantityStepButton" type="button" onClick={() => applyBasketQtyStep(item.id, 1)} disabled={txBasketSubmitting}>
+                        <button className="btn secondary quantityStepButton" type="button" onClick={() => applyBasketQtyStep(item.id, 1)} disabled={txBasketSubmitting || needsReview}>
                           +1
                         </button>
-                        <button className="btn secondary quantityStepButton" type="button" onClick={() => applyBasketQtyStep(item.id, 5)} disabled={txBasketSubmitting}>
+                        <button className="btn secondary quantityStepButton" type="button" onClick={() => applyBasketQtyStep(item.id, 5)} disabled={txBasketSubmitting || needsReview}>
                           +5
                         </button>
                         <button className="btn danger small" type="button" onClick={() => removeBasketItem(item.id)} disabled={txBasketSubmitting}>
-                          삭제
+                          {needsReview ? "확인 후 제외" : "삭제"}
                         </button>
                       </div>
                       <input
@@ -3125,14 +3172,15 @@ export default function ManagementPage() {
                         value={item.memo}
                         onChange={(e) => updateBasketMemo(item.id, e.target.value)}
                         placeholder="개별 메모"
-                        disabled={txBasketSubmitting}
+                        disabled={txBasketSubmitting || needsReview}
                       />
                     </div>
                     );
                   })}
                 </div>
                 <div className="actions txSaveActions">
-                  <button className="btn txSaveButton" type="button" onClick={openTxBasketConfirm} disabled={txBasketSubmitting || txBasketHasInvalidQty}>
+                  {basketNeedsReview ? <div className="fieldHint pending" role="status">저장 여부 확인이 필요한 품목을 제외한 뒤 나머지 품목을 처리할 수 있습니다.</div> : txBasketHasInvalidQty ? <div className="fieldHint pending">모든 처리 수량을 1 이상으로 입력해 주세요.</div> : null}
+                  <button className="btn txSaveButton" type="button" onClick={openTxBasketConfirm} disabled={txBasketSubmitting || txBasketHasInvalidQty || basketNeedsReview}>
                     전체 {formatTxModeLabel(txBasketType)}처리
                   </button>
                 </div>
@@ -3152,7 +3200,7 @@ export default function ManagementPage() {
             <div className="adminHeaderRow" style={{ marginBottom: 12 }}>
               <div>
                 <h2 style={{ margin: 0 }}>입고/사용 이력</h2>
-                <div className="meta">작업일자 최신순 · 페이지당 100건</div>
+                <div className="meta">작업일자 최신순</div>
               </div>
               <button className="btn secondary small" type="button" onClick={() => setTxHistoryModalOpen(false)}>
                 닫기
@@ -4379,7 +4427,7 @@ export default function ManagementPage() {
               ))}
             </div>
             <div className="actions" style={{ marginTop: 12 }}>
-              <button className="btn txSaveButton" type="button" onClick={() => void submitTxBasket()} disabled={txBasketSubmitting}>
+              <button className="btn txSaveButton" type="button" onClick={() => void submitTxBasket()} disabled={txBasketSubmitting || basketNeedsReview}>
                 {txBasketSubmitting ? "처리 중..." : `전체 ${formatTxModeLabel(txBasketType)}처리`}
               </button>
               <button className="btn secondary" type="button" onClick={() => setTxBasketConfirmOpen(false)} disabled={txBasketSubmitting}>
@@ -4407,8 +4455,8 @@ export default function ManagementPage() {
             <div className="txBasketResultList">
               {txBasketResult.results.map((result) => (
                 <div key={`${result.item.id}-${result.status}`} className={`txBasketResultItem ${result.status}`}>
-                  <span className={`statusPill ${result.status === "success" ? "ready" : result.status === "failed" ? "warn" : "idle"}`}>
-                    {result.status === "success" ? "성공" : result.status === "failed" ? "실패" : "미처리"}
+                  <span className={`statusPill ${result.status === "success" ? "ready" : result.status === "failed" || result.status === "uncertain" ? "warn" : "idle"}`}>
+                    {result.status === "success" ? "성공" : result.status === "failed" ? "실패" : result.status === "uncertain" ? "저장 여부 불확실" : "미처리"}
                   </span>
                   <div>
                     <strong>{result.item.part.item_number} / {result.item.part.designation}</strong>
@@ -4421,7 +4469,9 @@ export default function ManagementPage() {
             </div>
             {txBasketItems.length > 0 ? (
               <div className="fieldHint pending" style={{ marginTop: 12 }}>
-                성공한 품목은 바구니에서 제거했고, 실패 또는 미처리 품목은 다시 시도할 수 있도록 남겨두었습니다.
+                {basketNeedsReview
+                  ? "저장 여부가 불확실한 품목은 재처리할 수 없습니다. 재고 수치나 비슷한 이력만으로 판단하기 어려우면 관리자에게 확인해 주세요."
+                  : "성공한 품목은 바구니에서 제거했고, 실패 또는 미처리 품목은 다시 시도할 수 있도록 남겨두었습니다."}
               </div>
             ) : null}
           </div>

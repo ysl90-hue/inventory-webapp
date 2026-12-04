@@ -709,6 +709,13 @@ tr.activeSelection {
   font-weight: 700;
 }
 
+.basketJump {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-bottom: 8px;
+}
+
 .grid {
   display: grid;
   grid-template-columns: 1.45fr 1.15fr;

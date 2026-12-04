@@ -6,9 +6,18 @@ export type ReleaseNote = {
 };
 
 export const RELEASE_NOTES_FORCE_OPEN_KEY = "inventory_release_notes_force_open_version";
-export const APP_VERSION = "v2.1.4";
+export const APP_VERSION = "v2.1.5";
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  {
+    version: "v2.1.5",
+    date: "2026-12-04",
+    summary: "저장 확인과 모바일 작업 바구니 접근을 개선했습니다.",
+    items: [
+      "저장 여부가 불확실한 품목을 따로 표시하고 확인 전 재처리를 차단합니다.",
+      "모바일 검색 결과에서 작업 바구니로 이동할 수 있고, 기본 작업일은 한국시간 기준으로 갱신됩니다.",
+    ],
+  },
   {
     version: "v2.1.4",
     date: "2026-12-04",
