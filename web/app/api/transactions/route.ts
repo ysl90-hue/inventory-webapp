@@ -45,10 +45,11 @@ export async function GET(req: Request) {
     const filterQuery = filters.length > 0 ? `&${filters.join("&")}` : "";
 
     const txPath =
-      `/stock_transactions?select=id,part_id,created_by,tx_type,qty,memo,is_b_grade,created_at,parts!inner(id,item_number,designation,current_stock,location,is_b_grade)&order=created_at.desc&limit=${limit}&offset=${offset}${filterQuery}`;
-    const res = bearerToken
-      ? await supabaseRestAsUser(txPath, bearerToken)
-      : await supabaseRest(txPath);
+      `/stock_transactions?select=id,part_id,created_by,tx_type,qty,memo,is_b_grade,created_at,parts!inner(id,item_number,designation,current_stock,location,is_b_grade)&order=created_at.desc,id.desc&limit=${limit}&offset=${offset}${filterQuery}`;
+    const read = (path: string, headers?: Record<string, string>) => bearerToken
+      ? supabaseRestAsUser(path, bearerToken, { headers })
+      : supabaseRest(path, { headers });
+    const res = await read(txPath, { Prefer: "count=exact" });
     const text = await res.text();
     if (!res.ok) {
       return NextResponse.json({ error: text }, { status: res.status });
@@ -106,22 +107,19 @@ export async function GET(req: Request) {
       actor_name: tx.created_by ? actorMap.get(tx.created_by) || null : null,
     }));
 
-    let total = data.length;
-    const countPath = `/stock_transactions?select=id,parts!inner(id)${filterQuery}`;
-    const countRes = bearerToken
-      ? await supabaseRestAsUser(countPath, bearerToken)
-      : await supabaseRest(countPath);
-    const countText = await countRes.text();
-    if (countRes.ok) {
-      try {
-        const countRows = JSON.parse(countText) as Array<{ id: string }>;
-        total = countRows.length;
-      } catch {
-        total = data.length;
-      }
+    const count = res.contentRange?.split("/")[1];
+    const total = count && count !== "*" ? Number(count) : offset + data.length;
+    let recentDates;
+    if (partId && searchParams.get("recentDates") === "1") {
+      const dates = await Promise.all(["IN", "OUT"].map(async (type) => {
+        const response = await read(`/stock_transactions?select=created_at&part_id=eq.${encodeURIComponent(partId)}&tx_type=eq.${type}&order=created_at.desc,id.desc&limit=1`);
+        if (!response.ok) throw new Error("최근 입고/사용일을 불러오지 못했습니다.");
+        const rows = JSON.parse(await response.text()) as { created_at: string }[];
+        return rows[0]?.created_at ?? null;
+      }));
+      recentDates = { lastIn: dates[0], lastOut: dates[1] };
     }
-
-    return NextResponse.json({ data, page, limit, total, hasMore: offset + data.length < total });
+    return NextResponse.json({ data, page, limit, total, hasMore: offset + data.length < total, recentDates });
   } catch (error) {
     return NextResponse.json(
       {

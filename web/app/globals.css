@@ -1341,6 +1341,9 @@ th {
 
 .scannerModal {
   width: min(680px, 100%);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   max-height: calc(100dvh - 32px);
   overflow: auto;
   overscroll-behavior: contain;
@@ -1352,6 +1355,7 @@ th {
 }
 
 .scannerModal > .adminHeaderRow:first-child {
+  flex-wrap: wrap;
   position: sticky;
   top: -14px;
   z-index: 5;
@@ -1359,6 +1363,26 @@ th {
   padding: 14px;
   border-bottom: 1px solid var(--line);
   background: rgba(255, 253, 250, 0.98);
+}
+
+.scannerModal .btn {
+  min-height: 44px;
+  height: auto;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.scannerModal .historyTable {
+  width: 100%;
+}
+
+.scannerModal .historyTable td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.txBasketControls .btn {
+  min-height: 44px;
 }
 
 .stockModal {

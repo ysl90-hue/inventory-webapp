@@ -463,6 +463,13 @@ export default function ManagementPage() {
   const [locations, setLocations] = useState<PartLocation[]>([]);
   const [txHistory, setTxHistory] = useState<StockTransaction[]>([]);
   const [txHistorySummary, setTxHistorySummary] = useState<StockTransaction[]>([]);
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [partHistoryError, setPartHistoryError] = useState("");
+  const [partRecentDates, setPartRecentDates] = useState<{ lastIn?: string | null; lastOut?: string | null }>({});
+  const partHistoryRequest = useRef(0);
+  const basketSubmittingRef = useRef(false);
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [searchField, setSearchField] = useState<PartSearchField>("all");
@@ -738,38 +745,25 @@ export default function ManagementPage() {
     setError(null);
 
     try {
-      const txParams = new URLSearchParams({
-        page: String(txHistoryPage),
-        limit: String(TX_HISTORY_PAGE_SIZE),
-      });
-      if (txHistoryFilter !== "ALL") txParams.set("txType", txHistoryFilter);
-      if (txHistoryGradeFilter !== "ALL") txParams.set("grade", txHistoryGradeFilter);
-      if (txHistoryStartDate) txParams.set("from", txHistoryStartDate);
-      if (txHistoryEndDate) txParams.set("to", txHistoryEndDate);
       const txHeaders = session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : undefined;
-      const [partsRes, txRes, summaryRes, categoriesRes, locationsRes] = await Promise.all([
+      const [partsRes, summaryRes, categoriesRes, locationsRes] = await Promise.all([
         fetch("/api/parts", { cache: "no-store" }),
-        fetch(`/api/transactions?${txParams.toString()}`, {
-          cache: "no-store",
-          headers: txHeaders,
-        }),
         fetch(`/api/transactions?page=1&limit=${TX_HISTORY_PAGE_SIZE}`, { cache: "no-store", headers: txHeaders }),
         fetch("/api/categories", { cache: "no-store" }),
         fetch("/api/locations", { cache: "no-store" }),
       ]);
 
       const partsJson = (await partsRes.json()) as { data?: Part[]; error?: string };
-      const txJson = (await txRes.json()) as { data?: StockTransaction[]; error?: string; total?: number };
+
       const summaryJson = (await summaryRes.json()) as { data?: StockTransaction[]; error?: string; total?: number };
       const categoriesJson = (await categoriesRes.json()) as { data?: PartCategory[]; error?: string };
       const locationsJson = (await locationsRes.json()) as { data?: PartLocation[]; error?: string };
 
-      if (!partsRes.ok || !txRes.ok || !summaryRes.ok || !categoriesRes.ok || !locationsRes.ok) {
-        setError(partsJson.error || txJson.error || summaryJson.error || categoriesJson.error || locationsJson.error || "Failed to load data");
+      if (!partsRes.ok || !summaryRes.ok || !categoriesRes.ok || !locationsRes.ok) {
+        setError(partsJson.error || summaryJson.error || categoriesJson.error || locationsJson.error || "데이터를 불러오지 못했습니다. 새로고침해 주세요.");
       } else {
         setParts(partsJson.data || []);
-        setTxHistory(txJson.data || []);
-        setTxHistoryTotal(txJson.total ?? (txJson.data || []).length);
+        setHistoryRevision((value) => value + 1);
         setTxHistorySummary(summaryJson.data || []);
         setCategories(categoriesJson.data || []);
         setLocations(locationsJson.data || []);
@@ -1034,11 +1028,42 @@ export default function ManagementPage() {
 
   useEffect(() => {
     void loadData();
-  }, [session?.access_token, txHistoryEndDate, txHistoryFilter, txHistoryGradeFilter, txHistoryPage, txHistoryStartDate]);
+  }, [session?.access_token]);
 
   useEffect(() => {
-    setTxHistoryPage(1);
-  }, [txHistoryEndDate, txHistoryFilter, txHistoryGradeFilter, txHistorySearch, txHistoryStartDate]);
+    if (!txHistoryModalOpen) return;
+    const request = new AbortController();
+    const params = new URLSearchParams({ page: String(txHistoryPage), limit: String(TX_HISTORY_PAGE_SIZE) });
+    if (txHistoryFilter !== "ALL") params.set("txType", txHistoryFilter);
+    if (txHistoryGradeFilter !== "ALL") params.set("grade", txHistoryGradeFilter);
+    if (txHistoryStartDate) params.set("from", txHistoryStartDate);
+    if (txHistoryEndDate) params.set("to", txHistoryEndDate);
+    setHistoryLoading(true);
+    setHistoryError("");
+    async function loadHistory() {
+      try {
+        const res = await fetch(`/api/transactions?${params}`, {
+          cache: "no-store",
+          signal: request.signal,
+          headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : undefined,
+        });
+        if (!res.ok) throw new Error();
+        const result = (await res.json()) as { data: StockTransaction[]; total: number };
+        if (request.signal.aborted) return;
+        setTxHistory(result.data);
+        setTxHistoryTotal(result.total);
+        setTxHistoryPage((page) => Math.min(page, Math.max(1, Math.ceil(result.total / TX_HISTORY_PAGE_SIZE))));
+      } catch {
+        if (!request.signal.aborted) setHistoryError("이력을 불러오지 못했습니다. 창을 닫고 다시 열어 주세요.");
+      } finally {
+        if (!request.signal.aborted) setHistoryLoading(false);
+      }
+    }
+    void loadHistory();
+    return () => request.abort();
+  }, [session?.access_token, txHistoryModalOpen, txHistoryEndDate, txHistoryFilter, txHistoryGradeFilter, txHistoryPage, txHistoryStartDate, historyRevision]);
+
+
 
   useEffect(() => {
     let mounted = true;
@@ -1398,11 +1423,11 @@ export default function ManagementPage() {
     filteredInboundParts.length > 0 && filteredInboundParts.every((part) => selectedLabelPartIds.has(part.id));
   const recentTouchedPartIds = useMemo(() => {
     const ids = new Set<string>();
-    for (const tx of txHistory.slice(0, 12)) {
+    for (const tx of txHistorySummary.slice(0, 12)) {
       if (tx.part_id) ids.add(tx.part_id);
     }
     return ids;
-  }, [txHistory]);
+  }, [txHistorySummary]);
 
   const lowCount = parts.filter((part) => isPartLow(part, minimumStockValue)).length;
   const lowStockParts = useMemo(
@@ -1442,7 +1467,7 @@ export default function ManagementPage() {
       if (txHistoryGradeFilter === "NORMAL" && tx.is_b_grade) return false;
       if (txHistoryGradeFilter === "B_GRADE" && !tx.is_b_grade) return false;
       if (!keyword) return true;
-      const createdAt = new Date(tx.created_at).toLocaleDateString("ko-KR").toLowerCase();
+      const createdAt = formatDisplayDate(tx.created_at).toLowerCase();
       return (
         (tx.parts?.item_number || "").toLowerCase().includes(keyword) ||
         (tx.parts?.designation || "").toLowerCase().includes(keyword) ||
@@ -1465,18 +1490,6 @@ export default function ManagementPage() {
       item: latest.parts?.designation || latest.parts?.item_number || "품목 정보 없음",
     };
   }, [txHistorySummary]);
-  const recentDatesByPart = useMemo(() => {
-    const dates = new Map<string, { lastIn?: string; lastOut?: string }>();
-    for (const tx of txHistory) {
-      const partId = tx.part_id || tx.parts?.id;
-      if (!partId || (tx.tx_type !== "IN" && tx.tx_type !== "OUT")) continue;
-      const current = dates.get(partId) || {};
-      if (tx.tx_type === "IN" && !current.lastIn) current.lastIn = tx.created_at;
-      if (tx.tx_type === "OUT" && !current.lastOut) current.lastOut = tx.created_at;
-      dates.set(partId, current);
-    }
-    return dates;
-  }, [txHistory]);
   const groupedFilteredParts = useMemo(() => {
     if (searchGroupBy === "flat") {
       return [{ key: "flat", label: "전체 결과", parts: filteredParts }];
@@ -1668,10 +1681,10 @@ export default function ManagementPage() {
         };
       }
       return { ok: true, reclassifiedToBGrade: Boolean(json.reclassifiedToBGrade) };
-    } catch (error) {
+    } catch {
       return {
         ok: false,
-        error: error instanceof Error ? `저장 요청 중 오류가 발생했습니다: ${error.message}` : "저장 요청 중 오류가 발생했습니다.",
+        error: "저장 여부를 확인할 수 없습니다. 다시 처리하기 전에 입고/사용 이력과 재고를 확인해 주세요.",
       };
     }
   }
@@ -1701,6 +1714,7 @@ export default function ManagementPage() {
   }
 
   function addPartToBasket(part: Part, isBGrade = false, nextType: "IN" | "OUT" = txBasketType) {
+    if (basketSubmittingRef.current) return;
     setError(null);
     if (txBasketItems.length > 0 && nextType !== txBasketType) {
       setError("현재 작업 품목을 비운 후 작업 유형을 변경할 수 있습니다.");
@@ -1754,6 +1768,14 @@ export default function ManagementPage() {
     }
     chooseTxPart(part);
     showSuccessToast(`${part.designation} 바구니 추가`);
+  }
+
+  function basketPartStatus(partId: string) {
+    return txBasketItems.filter((item) => item.part.id === partId).map((item) => (
+      <span key={item.id} className="softBadge">
+        담김 · {item.isBGrade ? "B급" : "정상품"} {item.qty || "-"}
+      </span>
+    ));
   }
 
   function updateBasketQty(itemId: string, nextQty: string) {
@@ -1860,7 +1882,8 @@ export default function ManagementPage() {
   }
 
   async function submitTxBasket() {
-    if (txBasketItems.length === 0 || txBasketSubmitting) return;
+    if (txBasketItems.length === 0 || basketSubmittingRef.current) return;
+    basketSubmittingRef.current = true;
     setError(null);
     setTxBasketSubmitting(true);
 
@@ -1921,19 +1944,21 @@ export default function ManagementPage() {
     }
     setTxBasketConfirmOpen(false);
     setTxBasketResult({ txType: snapshot[0]?.txType ?? txBasketType, results });
-    showSuccessToast(failed ? "작업 바구니 일부 처리 완료" : "작업 바구니 전체 처리 완료");
+    if (successIds.size > 0) showSuccessToast(failed ? "작업 바구니 일부 처리 완료" : "작업 바구니 전체 처리 완료");
     if (successIds.size > 0) {
       await loadData();
     }
+    basketSubmittingRef.current = false;
     setTxBasketSubmitting(false);
   }
 
   function openTxHistoryModal() {
-    setTxHistoryPage(1);
+    setHistoryLoading(true);
     setTxHistoryModalOpen(true);
   }
 
   function closePartHistory() {
+    partHistoryRequest.current += 1;
     setPartHistoryModalOpen(false);
     setPartHistoryPart(null);
     setPartHistoryItems([]);
@@ -1941,26 +1966,28 @@ export default function ManagementPage() {
   }
 
   async function openPartHistory(part: Part) {
+    const request = ++partHistoryRequest.current;
+    setPartHistoryError("");
+    setPartRecentDates({});
     setPartHistoryPart(part);
     setPartHistoryItems([]);
     setPartHistoryLoading(true);
     setPartHistoryModalOpen(true);
     try {
-      const params = new URLSearchParams({ page: "1", limit: "20", partId: part.id });
+      const params = new URLSearchParams({ page: "1", limit: "20", partId: part.id, recentDates: "1" });
       const res = await fetch(`/api/transactions?${params.toString()}`, {
         cache: "no-store",
         headers: session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : undefined,
       });
-      const json = (await res.json()) as { data?: StockTransaction[]; error?: string };
-      if (!res.ok) {
-        setError(json.error || "선택 품목 이력을 불러오지 못했습니다.");
-        return;
-      }
+      const json = (await res.json()) as { data?: StockTransaction[]; recentDates?: typeof partRecentDates };
+      if (request !== partHistoryRequest.current) return;
+      if (!res.ok) throw new Error();
       setPartHistoryItems(json.data || []);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "선택 품목 이력을 불러오지 못했습니다.");
+      setPartRecentDates(json.recentDates || {});
+    } catch {
+      if (request === partHistoryRequest.current) setPartHistoryError("품목 이력을 불러오지 못했습니다. 창을 닫고 다시 열어 주세요.");
     } finally {
-      setPartHistoryLoading(false);
+      if (request === partHistoryRequest.current) setPartHistoryLoading(false);
     }
   }
 
@@ -2312,7 +2339,7 @@ export default function ManagementPage() {
       return;
     }
 
-    const linkedHistoryCount = txHistory.filter((tx) => tx.part_id === part.id || tx.parts?.id === part.id).length;
+    const linkedHistoryCount = txHistorySummary.filter((tx) => tx.part_id === part.id || tx.parts?.id === part.id).length;
     const confirmed = window.confirm(
       `${part.item_number} (${part.designation}) 품종을 삭제하시겠습니까?\n관련 최근 이력 ${linkedHistoryCount}건이 함께 영향을 받을 수 있습니다.`,
     );
@@ -2852,9 +2879,10 @@ export default function ManagementPage() {
                         최근 수정 {new Date(part.updated_at).toLocaleDateString("ko-KR")}
                       </div>
                       <div className="actions" style={{ marginTop: 10 }}>
-                        <button className="btn small" type="button" onClick={() => addPartToBasket(part)}>
+                        <button className="btn small" type="button" disabled={txBasketSubmitting} onClick={() => addPartToBasket(part)}>
                           선택
                         </button>
+                        {basketPartStatus(part.id)}
                         {isAdmin ? (
                           <button className="btn secondary small" type="button" onClick={() => editPart(part)}>
                             수정
@@ -2918,9 +2946,10 @@ export default function ManagementPage() {
                         <td>{part.unit_of_quantity || "-"}</td>
                         <td><LocationPreview position={part.position} description={locationInfo?.description} imageUrl={locationInfo?.image_url} /></td>
                         <td>
-                          <button className="btn small" type="button" onClick={() => addPartToBasket(part)}>
+                          <button className="btn small" type="button" disabled={txBasketSubmitting} onClick={() => addPartToBasket(part)}>
                             선택
                           </button>
+                          {basketPartStatus(part.id)}
                         </td>
                         {isAdmin ? (
                           <td>
@@ -2970,8 +2999,8 @@ export default function ManagementPage() {
               <div className="formRow">
                 <label className="label">작업 유형</label>
                 <div className={`modeToggle ${txBasketType === "OUT" ? "out" : "in"}`}>
-                  <button className={`modeToggleButton ${txBasketType === "IN" ? "active" : ""}`} type="button" onClick={() => handleBasketWorkTypeChange("IN")} disabled={txBasketSubmitting}>입고</button>
-                  <button className={`modeToggleButton ${txBasketType === "OUT" ? "active out" : ""}`} type="button" onClick={() => handleBasketWorkTypeChange("OUT")} disabled={txBasketSubmitting}>사용</button>
+                  <button className={`modeToggleButton ${txBasketType === "IN" ? "active" : ""}`} type="button" aria-pressed={txBasketType === "IN"} onClick={() => handleBasketWorkTypeChange("IN")} disabled={txBasketSubmitting}>입고{txBasketType === "IN" ? " · 선택됨" : ""}</button>
+                  <button className={`modeToggleButton ${txBasketType === "OUT" ? "active out" : ""}`} type="button" aria-pressed={txBasketType === "OUT"} onClick={() => handleBasketWorkTypeChange("OUT")} disabled={txBasketSubmitting}>사용{txBasketType === "OUT" ? " · 선택됨" : ""}</button>
                 </div>
                 <div className="meta">
                   {txBasketItems.length > 0 ? "작업 유형을 바꾸면 바구니 품목은 유지됩니다." : "작업 유형을 먼저 선택한 뒤 품목을 담아주세요."}
@@ -3132,37 +3161,37 @@ export default function ManagementPage() {
                 className="input"
                 placeholder="품목번호 / 품명 / 파트번호 / 구분 / 메모 / 사용자 / 날짜 검색"
                 value={txHistorySearch}
-                onChange={(e) => setTxHistorySearch(e.target.value)}
+                onChange={(e) => { setTxHistoryPage(1); setTxHistorySearch(e.target.value); }}
               />
               <button className="btn secondary" type="button" onClick={clearTxHistoryFilters}>
                 초기화
               </button>
             </div>
             <div className="filterChips" aria-label="최근 이력 필터" style={{ marginBottom: 12 }}>
-              <button className={`btn secondary small ${txHistoryFilter === "ALL" ? "activeChoice" : ""}`} type="button" onClick={() => setTxHistoryFilter("ALL")}>
+              <button className={`btn secondary small ${txHistoryFilter === "ALL" ? "activeChoice" : ""}`} type="button" onClick={() => { setTxHistoryPage(1); setTxHistoryFilter("ALL"); }}>
                 전체
               </button>
-              <button className={`btn secondary small ${txHistoryFilter === "IN" ? "activeChoice" : ""}`} type="button" onClick={() => setTxHistoryFilter("IN")}>입고</button>
-              <button className={`btn secondary small ${txHistoryFilter === "OUT" ? "activeChoice" : ""}`} type="button" onClick={() => setTxHistoryFilter("OUT")}>사용</button>
-              <button className={`btn secondary small ${txHistoryFilter === "ADJUST" ? "activeChoice" : ""}`} type="button" onClick={() => setTxHistoryFilter("ADJUST")}>
+              <button className={`btn secondary small ${txHistoryFilter === "IN" ? "activeChoice" : ""}`} type="button" onClick={() => { setTxHistoryPage(1); setTxHistoryFilter("IN"); }}>입고</button>
+              <button className={`btn secondary small ${txHistoryFilter === "OUT" ? "activeChoice" : ""}`} type="button" onClick={() => { setTxHistoryPage(1); setTxHistoryFilter("OUT"); }}>사용</button>
+              <button className={`btn secondary small ${txHistoryFilter === "ADJUST" ? "activeChoice" : ""}`} type="button" onClick={() => { setTxHistoryPage(1); setTxHistoryFilter("ADJUST"); }}>
                 수정내역
               </button>
             </div>
             <div className="filterChips" aria-label="최근 이력 등급 필터" style={{ marginBottom: 12 }}>
-              <button className={`btn secondary small ${txHistoryGradeFilter === "ALL" ? "activeChoice" : ""}`} type="button" onClick={() => setTxHistoryGradeFilter("ALL")}>
+              <button className={`btn secondary small ${txHistoryGradeFilter === "ALL" ? "activeChoice" : ""}`} type="button" onClick={() => { setTxHistoryPage(1); setTxHistoryGradeFilter("ALL"); }}>
                 전체 등급
               </button>
               <button
                 className={`btn secondary small ${txHistoryGradeFilter === "NORMAL" ? "activeChoice" : ""}`}
                 type="button"
-                onClick={() => setTxHistoryGradeFilter("NORMAL")}
+                onClick={() => { setTxHistoryPage(1); setTxHistoryGradeFilter("NORMAL"); }}
               >
                 정상품
               </button>
               <button
                 className={`btn secondary small ${txHistoryGradeFilter === "B_GRADE" ? "activeChoice" : ""}`}
                 type="button"
-                onClick={() => setTxHistoryGradeFilter("B_GRADE")}
+                onClick={() => { setTxHistoryPage(1); setTxHistoryGradeFilter("B_GRADE"); }}
               >
                 B급
               </button>
@@ -3194,6 +3223,7 @@ export default function ManagementPage() {
                   onChange={(e) => {
                     setTxHistoryPeriod("CUSTOM");
                     setTxHistoryStartDate(e.target.value);
+                    setTxHistoryPage(1);
                   }}
                 />
               </label>
@@ -3206,11 +3236,18 @@ export default function ManagementPage() {
                   onChange={(e) => {
                     setTxHistoryPeriod("CUSTOM");
                     setTxHistoryEndDate(e.target.value);
+                    setTxHistoryPage(1);
                   }}
                 />
               </label>
             </div>
-            {isMobileLayout ? (
+            {historyLoading ? (
+              <div className="panelNotice" role="status">이력을 불러오는 중입니다.</div>
+            ) : historyError ? (
+              <div className="panelNotice" role="alert">{historyError}</div>
+            ) : filteredTxHistory.length === 0 ? (
+              <div className="panelNotice">조건에 맞는 기록이 없습니다.</div>
+            ) : isMobileLayout ? (
               <div className="historyCards">
                 {filteredTxHistory.map((tx) => (
                   <article key={tx.id} className="dataCard">
@@ -3225,12 +3262,16 @@ export default function ManagementPage() {
                     </div>
                     <div className="kvGrid">
                       <div>
-                        <span className="meta">최근 입고 등록일</span>
-                        <div>{recentDatesByPart.get(tx.part_id || tx.parts?.id || "")?.lastIn ? formatDisplayDate(recentDatesByPart.get(tx.part_id || tx.parts?.id || "")?.lastIn) : "-"}</div>
+                        <span className="meta">입고일</span>
+                        <div>{tx.tx_type === "IN" ? formatDisplayDate(tx.created_at) : "-"}</div>
                       </div>
                       <div>
-                        <span className="meta">최근 사용일</span>
-                        <div>{recentDatesByPart.get(tx.part_id || tx.parts?.id || "")?.lastOut ? formatDisplayDate(recentDatesByPart.get(tx.part_id || tx.parts?.id || "")?.lastOut) : "-"}</div>
+                        <span className="meta">사용일</span>
+                        <div>{tx.tx_type === "OUT" ? formatDisplayDate(tx.created_at) : "-"}</div>
+                      </div>
+                      <div>
+                        <span className="meta">처리 수량</span>
+                        <div>{tx.qty ?? "-"}</div>
                       </div>
                       <div>
                         <span className="meta">메모</span>
@@ -3265,9 +3306,9 @@ export default function ManagementPage() {
                       <th>품목번호</th>
                       <th>품명</th>
                       <th>카테고리</th>
-                      <th>최근 입고 / 사용</th>
+                      <th>입고일 / 사용일</th>
                       <th>메모</th>
-                      <th>날짜</th>
+                      <th>처리 수량</th>
                       <th>사용자</th>
                       <th>관리</th>
                     </tr>
@@ -3282,11 +3323,11 @@ export default function ManagementPage() {
                         <td>{tx.parts?.designation || "-"}</td>
                         <td>{tx.parts?.location || "-"}</td>
                         <td>
-                          <div>입고 {recentDatesByPart.get(tx.part_id || tx.parts?.id || "")?.lastIn ? formatDisplayDate(recentDatesByPart.get(tx.part_id || tx.parts?.id || "")?.lastIn) : "-"}</div>
-                          <div>사용 {recentDatesByPart.get(tx.part_id || tx.parts?.id || "")?.lastOut ? formatDisplayDate(recentDatesByPart.get(tx.part_id || tx.parts?.id || "")?.lastOut) : "-"}</div>
+                          <div>입고 {tx.tx_type === "IN" ? formatDisplayDate(tx.created_at) : "-"}</div>
+                          <div>사용 {tx.tx_type === "OUT" ? formatDisplayDate(tx.created_at) : "-"}</div>
                         </td>
                         <td>{tx.memo || "-"}</td>
-                        <td>{formatDisplayDate(tx.created_at)}</td>
+                        <td>{tx.qty ?? "-"}</td>
                         <td>{tx.actor_name || "-"} / {tx.is_b_grade ? "B급" : "정상품"}</td>
                         <td>
                           {tx.tx_type === "ADJUST" ? (
@@ -3356,14 +3397,16 @@ export default function ManagementPage() {
             <section className="quickStatsPanel" style={{ marginBottom: 12 }}>
               <div className="quickStatCard">
                 <div className="meta">최근 입고 등록일</div>
-                <strong>{partHistoryItems.find((tx) => tx.tx_type === "IN")?.created_at ? formatDisplayDate(partHistoryItems.find((tx) => tx.tx_type === "IN")?.created_at) : "-"}</strong>
+                <strong>{partRecentDates.lastIn ? formatDisplayDate(partRecentDates.lastIn) : "-"}</strong>
               </div>
               <div className="quickStatCard">
                 <div className="meta">최근 사용일</div>
-                <strong>{partHistoryItems.find((tx) => tx.tx_type === "OUT")?.created_at ? formatDisplayDate(partHistoryItems.find((tx) => tx.tx_type === "OUT")?.created_at) : "-"}</strong>
+                <strong>{partRecentDates.lastOut ? formatDisplayDate(partRecentDates.lastOut) : "-"}</strong>
               </div>
             </section>
-            {partHistoryLoading ? (
+            {partHistoryError ? (
+              <div className="panelNotice" role="alert">{partHistoryError}</div>
+            ) : partHistoryLoading ? (
               <div className="panelNotice">최근 이력을 불러오는 중입니다.</div>
             ) : (
               <div className="historyMiniList">
@@ -3373,7 +3416,7 @@ export default function ManagementPage() {
                       <span className={`txBadge ${tx.tx_type === "OUT" ? "out" : "in"}`}>{formatTxTypeLabel(tx.tx_type)}</span>
                       <strong>{formatDisplayDate(tx.created_at)}</strong>
                     </div>
-                    <div className="meta">{tx.actor_name || "기록자 없음"} · {tx.is_b_grade ? "B급" : "정상품"}</div>
+                    <div className="meta">처리 수량 {tx.qty ?? "-"} · {tx.is_b_grade ? "B급" : "정상품"} · {tx.actor_name || "기록자 없음"}</div>
                     <div className="meta">{tx.memo || "메모 없음"}</div>
                   </div>
                 ))}

@@ -14,6 +14,7 @@ function getEnv() {
 type SupabaseRestResponse = {
   ok: boolean;
   status: number;
+  contentRange?: string;
   text: () => Promise<string>;
 };
 
@@ -40,7 +41,7 @@ async function supabaseRequest(
 
   const body = init?.body;
 
-  const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+  const result = await new Promise<{ status: number; body: string; contentRange?: string }>((resolve, reject) => {
     const req = https.request(
       {
         protocol: target.protocol,
@@ -62,7 +63,7 @@ async function supabaseRequest(
           chunks += chunk;
         });
         res.on("end", () => {
-          resolve({ status: res.statusCode ?? 500, body: chunks });
+          resolve({ status: res.statusCode ?? 500, body: chunks, contentRange: res.headers["content-range"] });
         });
       },
     );
@@ -81,6 +82,7 @@ async function supabaseRequest(
   return {
     ok: result.status >= 200 && result.status < 300,
     status: result.status,
+    contentRange: result.contentRange,
     text: async () => result.body,
   };
 }

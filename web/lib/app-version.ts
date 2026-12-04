@@ -6,9 +6,19 @@ export type ReleaseNote = {
 };
 
 export const RELEASE_NOTES_FORCE_OPEN_KEY = "inventory_release_notes_force_open_version";
-export const APP_VERSION = "v2.1.1";
+export const APP_VERSION = "v2.1.2";
 
 export const RELEASE_NOTES: ReleaseNote[] = [
+  {
+    version: "v2.1.2",
+    date: "2026-12-04",
+    summary: "기록조회와 작업 바구니의 현장 사용성을 개선했습니다.",
+    items: [
+      "기록에 실제 처리 수량과 작업별 날짜를 표시하고, 품목별 최근 입고일과 사용일을 따로 조회합니다.",
+      "팝업 줄바꿈과 조회 상태 안내를 개선하고 검색 결과에 바구니 수량을 표시합니다.",
+      "중복 처리 방지와 저장 여부를 확인할 수 없을 때의 안내를 보완했습니다.",
+    ],
+  },
   {
     version: "v2.1.1",
     date: "2026-09-04",
